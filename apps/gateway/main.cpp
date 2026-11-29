@@ -122,7 +122,14 @@ bool process_data(int epoll_fd, ConnectionManager& connections, int fd, Connecti
             return false;
         }
         // 发送
-        if (!queue_tcp_frame(epoll_fd, connections, *target_fd, *frame)) {
+#ifdef GATEWAY_TEST_FAIL_CLUSTER_ONCE
+        static bool fail_cluster_once = true;
+        const bool sent = fail_cluster_once && received->dst_id == message::DeviceId::CLUSTER_ECU
+            ? (fail_cluster_once = false) : queue_tcp_frame(epoll_fd, connections, *target_fd, *frame);
+#else
+        const bool sent = queue_tcp_frame(epoll_fd, connections, *target_fd, *frame);
+#endif
+        if (!sent) {
             std::cerr << "route target send failed: " << device_name(received->dst_id) << '\n';
             close_client(epoll_fd, connections, *target_fd);
         }
