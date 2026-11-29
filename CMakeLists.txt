@@ -34,6 +34,12 @@ target_include_directories(connection_manager PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(gateway PRIVATE connection_manager)
 target_link_libraries(gateway_send_failure_test PRIVATE connection_manager)
 
+add_library(device_manager STATIC src/gateway/DeviceManager.cpp)
+target_include_directories(device_manager PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+add_executable(device_manager_test tests/device_manager_test.cpp)
+target_link_libraries(device_manager_test PRIVATE device_manager)
+
 add_library(tcp_sender STATIC src/gateway/TcpSender.cpp)
 target_include_directories(tcp_sender PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(tcp_sender PUBLIC connection_manager)
