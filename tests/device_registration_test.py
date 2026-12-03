@@ -65,7 +65,8 @@ try:
     send_message(power, 1, 4, 4)
     expect_log("Registered: Power ECU")
     send_message(power, 1, 4, 4, 2)
-    expect_log("Registered: Power ECU", 2)
+    expect_log("Heartbeat: Power ECU")
+    assert log.count("Registered: Power ECU") == 1, "repeat heartbeat logged as registration"
     status(power)
 
     cluster = connect(); sockets.append(cluster)
@@ -75,6 +76,7 @@ try:
     duplicate = connect(); sockets.append(duplicate)
     send_message(duplicate, 1, 4, 4)
     assert closed(duplicate), "duplicate identity accepted"
+    assert log.count("Heartbeat: Power ECU") == 1, "duplicate identity updated heartbeat"
 
     unregistered = connect(); sockets.append(unregistered)
     status(unregistered)
@@ -82,17 +84,20 @@ try:
 
     forged = connect(); sockets.append(forged)
     send_message(forged, 5, 4, 4)
-    status(forged, 1)
+    expect_log("Registered: External Client")
+    send_message(forged, 3, 4, 4)
     assert closed(forged), "forged src_id accepted"
+    assert log.count("Heartbeat: Power ECU") == 1, "forged identity updated heartbeat"
+    assert not closed(power), "forged identity affected POWER_ECU"
 
     status(power)
     assert not closed(power), "POWER_ECU disconnected after repeat heartbeat"
     assert not closed(cluster), "CLUSTER_ECU disconnected"
     power.close()
-    time.sleep(0.1)
+    expect_log("Disconnected: Power ECU")
     replacement = connect(); sockets.append(replacement)
     send_message(replacement, 1, 4, 4)
-    expect_log("Registered: Power ECU", 3)
+    expect_log("Registered: Power ECU", 2)
     status(replacement)
     assert not closed(replacement), "re-registered POWER_ECU disconnected"
     print("PASS: registration, repeat heartbeat, duplicate, unregistered and forged source")
@@ -103,7 +108,7 @@ try:
         clients = [subprocess.Popen([path], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True) for path in sys.argv[2:]]
         try:
-            expect_log("Registered: Power ECU", 4)
+            expect_log("Registered: Power ECU", 3)
             expect_log("Registered: Cluster ECU", 2)
             time.sleep(2.2)
             assert all(client.poll() is None for client in clients), "ECU client exited early"

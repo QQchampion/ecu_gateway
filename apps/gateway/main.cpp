@@ -1,5 +1,6 @@
 #include "message/MessageJsonCodec.h"
 #include "gateway/ConnectionManager.h"
+#include "gateway/DeviceManager.h"
 #include "gateway/TcpSender.h"
 #include "protocol/TcpFrameCodec.h"
 #include <arpa/inet.h>
@@ -47,16 +48,24 @@ const char* engine_status_name(message::EngineStatus status)
 }
 
 // 关闭 Socket 的套件字
-void close_client(int epoll_fd, ConnectionManager& connections, int fd)
+void close_client(int epoll_fd, ConnectionManager& connections, DeviceManager& devices, int fd)
 {
-    if (epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, nullptr) < 0)
+    // 找到设备对应的连接
+    const Connection* connection = connections.find_by_fd(fd);
+    if (!connection) return;
+    const auto device_id = connection->device_id;
+    if (epoll_ctl(epoll_fd, EPOLL_CTL_DEL, fd, nullptr) < 0) // 删除失败
         std::cerr << "epoll delete failed: " << std::strerror(errno) << '\n';
+    if (device_id) {  // 删除连接
+        devices.on_disconnected(*device_id);
+        std::cout << "Disconnected: " << device_name(*device_id) << std::endl;
+    }
     connections.remove_connection(fd);
     close(fd);
 }
 
 // 处理接收到消息
-bool process_data(int epoll_fd, ConnectionManager& connections, int fd, Connection& connection,
+bool process_data(int epoll_fd, ConnectionManager& connections, DeviceManager& devices, int fd, Connection& connection,
                   const std::uint8_t* data, std::size_t size)
 {
     // 获取数据并校验帧
@@ -74,7 +83,7 @@ bool process_data(int epoll_fd, ConnectionManager& connections, int fd, Connecti
         }
         // 信息为 HEARTBEAT 心跳
         if (received->msg_type == message::MessageType::HEARTBEAT) {
-            // 校验 HEARTBEAT 心跳 是否合法
+            // 校验 接收方 是否为网关
             if (received->dst_id != message::DeviceId::GATEWAY || // 接收对象不是网关
                 !std::holds_alternative<message::HeartbeatPayload>(received->payload) || // 消息不是心跳
                 (connection.device_id && *connection.device_id != received->src_id) || // 防止冒充
@@ -83,7 +92,14 @@ bool process_data(int epoll_fd, ConnectionManager& connections, int fd, Connecti
                 return false;
             }
             // 校验成功，登记设备
-            std::cout << "Registered: " << device_name(received->src_id) << std::endl;
+            const auto now = DeviceManager::TimePoint::clock::now();
+            if (devices.is_active(received->src_id)) {
+                devices.on_heartbeat(received->src_id, now);
+                std::cout << "Heartbeat: " << device_name(received->src_id) << std::endl;
+            } else {
+                devices.on_registered(received->src_id, now);
+                std::cout << "Registered: " << device_name(received->src_id) << std::endl;
+            }
             continue;
         }
         if (!connection.device_id || *connection.device_id != received->src_id) {
@@ -131,7 +147,7 @@ bool process_data(int epoll_fd, ConnectionManager& connections, int fd, Connecti
 #endif
         if (!sent) {
             std::cerr << "route target send failed: " << device_name(received->dst_id) << '\n';
-            close_client(epoll_fd, connections, *target_fd);
+            close_client(epoll_fd, connections, devices, *target_fd);
         }
     }
     return true;
@@ -207,6 +223,7 @@ int main()
 
     // 6. 创建连接管理器
     ConnectionManager connections;
+    DeviceManager devices;
     std::cout << "Gateway listening on 127.0.0.1:5000" << std::endl;
     // 4、接受客户端连接
     // server_fd：负责监听客户端连接
@@ -274,7 +291,7 @@ int main()
                 // recv()用于接收数据
                 const ssize_t count = recv(fd, buffer, sizeof(buffer), 0);
                 if (count > 0) { // 接收成功
-                    if (!process_data(epoll_fd, connections, fd, *connection, buffer, static_cast<std::size_t>(count))) {
+                    if (!process_data(epoll_fd, connections, devices, fd, *connection, buffer, static_cast<std::size_t>(count))) {
                         disconnect = true;
                         break;
                     }
@@ -308,7 +325,7 @@ int main()
             }
             // 清理客户端连接
             if (disconnect) {
-                close_client(epoll_fd, connections, fd);
+                close_client(epoll_fd, connections, devices, fd);
             }
         }
     }

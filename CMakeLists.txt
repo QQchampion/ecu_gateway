@@ -1,21 +1,30 @@
+# Cmake最低版本
 cmake_minimum_required(VERSION 3.16)
 
+# 定义下面使用语言
 project(ecu_gateway LANGUAGES CXX)
 
+# 配置 C++17 标准
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_CXX_EXTENSIONS OFF) # 禁用编译器特有的 C++ 语言扩展
 
-find_package(nlohmann_json REQUIRED)
+# 查找第三方 JSON 库
+find_package(nlohmann_json REQUIRED) # 第三方JSON库
 
-add_executable(gateway apps/gateway/main.cpp)
+# 添加可执行目标
+add_executable(gateway apps/gateway/main.cpp) # 编译正常 Gateway
 add_executable(gateway_send_failure_test apps/gateway/main.cpp) # 编译专门用于测试的 Gateway
+# 编译 gateway_send_failure_test 时，定义宏 GATEWAY_TEST_FAIL_CLUSTER_ONCE,用于测试
 target_compile_definitions(gateway_send_failure_test PRIVATE GATEWAY_TEST_FAIL_CLUSTER_ONCE)
 add_executable(power_ecu apps/power_ecu/main.cpp)
 add_executable(cluster_ecu apps/cluster_ecu/main.cpp)
 
+# 创建静态库
 add_library(protocol STATIC src/protocol/TcpFrameCodec.cpp src/protocol/TcpFrameDecoder.cpp)
+# 设置头文件搜索路径
 target_include_directories(protocol PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+# 设置库依赖关系
 target_link_libraries(gateway PRIVATE protocol)
 target_link_libraries(gateway_send_failure_test PRIVATE protocol)
 target_link_libraries(power_ecu PRIVATE protocol)
@@ -36,6 +45,8 @@ target_link_libraries(gateway_send_failure_test PRIVATE connection_manager)
 
 add_library(device_manager STATIC src/gateway/DeviceManager.cpp)
 target_include_directories(device_manager PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(gateway PRIVATE device_manager)
+target_link_libraries(gateway_send_failure_test PRIVATE device_manager)
 
 add_executable(device_manager_test tests/device_manager_test.cpp)
 target_link_libraries(device_manager_test PRIVATE device_manager)
