@@ -138,6 +138,12 @@ bool process_data(int epoll_fd, ConnectionManager& connections, DeviceManager& d
             std::cerr << "message error: unexpected message type or device ID\n";
             return false;
         }
+        // 获取发送方的状态
+        const auto sender_state = devices.state(received->src_id);
+        if (!sender_state || *sender_state == DeviceState::OFFLINE) {
+            std::cerr << "route sender unavailable: " << device_name(received->src_id) << '\n';
+            continue;
+        }
         // 打印业务数据
         const auto& status = std::get<message::StatusPayload>(received->payload);
         std::cout << "STATUS: speed_kmh=" << status.speed_kmh
@@ -147,8 +153,10 @@ bool process_data(int epoll_fd, ConnectionManager& connections, DeviceManager& d
 
         // 网关 转发至 目标id
         const auto target_fd = connections.find_fd_by_device(received->dst_id);
-        // 校验目标id
-        if (!target_fd || !connections.find_by_fd(*target_fd)) {
+        // 校验目标 id
+        const auto target_state = devices.state(received->dst_id);
+        if (!target_fd || !connections.find_by_fd(*target_fd) ||
+            !target_state || *target_state == DeviceState::OFFLINE) {
             std::cerr << "route target unavailable: " << device_name(received->dst_id) << '\n';
             continue;
         }

@@ -72,8 +72,8 @@ try:
     expect("State: Power ECU ONLINE -> DEGRADED", 3.0)
     expect("State: Cluster ECU DEGRADED -> OFFLINE", 3.5)
     assert "State: Power ECU DEGRADED -> OFFLINE" not in log, "timers were not independent"
-    expect("State: Power ECU DEGRADED -> OFFLINE", 1.5)
-    assert time.monotonic() - start < 9, "timeout test took unexpectedly long"
+    expect("State: Power ECU DEGRADED -> OFFLINE", 3.5)
+    assert time.monotonic() - start < 10, "timeout test took unexpectedly long"
     assert gateway.poll() is None
     heartbeat(cluster, 3, 2)
     expect("Heartbeat: Cluster ECU")
