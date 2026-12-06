@@ -64,20 +64,13 @@ int main()
     // 4、构造业务消息
     // 4. 构造业务消息
     // 创建心跳信息
-    const message::Message heartbeat{message::DeviceId::POWER_ECU,
+    message::Message heartbeat{message::DeviceId::POWER_ECU,
         message::DeviceId::GATEWAY, message::MessageType::HEARTBEAT, 1,
         message::HeartbeatPayload{}};
-    if (!send_message(socket_fd, heartbeat)) {
-        std::cerr << "heartbeat send failed\n";
-        close(socket_fd);
-        return 1;
-    }
 
     // 创建 状态上报消息
-    // 1.创建StatusPayload
         // 创建StatusPayload
     const message::StatusPayload status{60.0, 2000, 85.0, message::EngineStatus::RUNNING};
-    // 2.创建Message对象
         // 创建Message对象
     message::Message status_message{
         message::DeviceId::POWER_ECU,
@@ -87,18 +80,28 @@ int main()
         status
     };
 
-    while (true) {
+    std::uint32_t seq = 1;
+    
     // 5、发送数据
-    if (!send_message(socket_fd, status_message)) {
-            std::cerr << "STATUS send failed\n";
+    while (seq < std::numeric_limits<std::uint32_t>::max() - 1) {
+        heartbeat.seq = seq++;
+        // 发送心跳
+        if (!send_message(socket_fd, heartbeat)) { // 发送失败
+            std::cerr << "heartbeat send failed\n";
             close(socket_fd);
             return 1;
-    }
+        }
+        status_message.seq = seq++;
+        // 发送设备状态
+        if (!send_message(socket_fd, status_message)) { // 发送失败
+                std::cerr << "STATUS send failed\n";
+                close(socket_fd);
+                return 1;
+        }
 
-    // 信息发送序号是否为最大值
-    if (status_message.seq == std::numeric_limits<std::uint32_t>::max()) break;
-    ++status_message.seq;
-    sleep(1);
+        // 信息发送序号是否为最大值
+        if (seq == std::numeric_limits<std::uint32_t>::max()) break;
+        sleep(1);
     }
     close(socket_fd);
     return 0;
