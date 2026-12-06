@@ -8,9 +8,12 @@
 #include <cstring>
 #include <fcntl.h>
 #include <iostream>
+#include <cstdint>
+#include <chrono>
 #include <variant>
 #include <sys/epoll.h>
 #include <sys/socket.h>
+#include <sys/timerfd.h>
 #include <unistd.h>
 
 namespace {
@@ -34,6 +37,25 @@ const char* device_name(message::DeviceId id)
         case message::DeviceId::EXTERNAL_CLIENT: return "External Client";
     }
     return "Unknown";
+}
+
+// 将枚举enum类型转化为字符串(enum class没办法输出)
+const char* state_name(DeviceState state)
+{
+    switch (state) {
+        case DeviceState::ONLINE: return "ONLINE";
+        case DeviceState::DEGRADED: return "DEGRADED";
+        case DeviceState::OFFLINE: return "OFFLINE";
+    }
+    return "UNKNOWN";
+}
+
+// 加载设备前后的状态
+void log_state_change(const DeviceStateChange& change)
+{
+    std::cout << "State: " << device_name(change.id) << " "
+              << (change.old_state ? state_name(*change.old_state) : "NONE")
+              << " -> " << state_name(change.new_state) << std::endl;
 }
 
 const char* engine_status_name(message::EngineStatus status)
@@ -94,7 +116,8 @@ bool process_data(int epoll_fd, ConnectionManager& connections, DeviceManager& d
             // 校验成功，登记设备
             const auto now = DeviceManager::TimePoint::clock::now();
             if (devices.is_active(received->src_id)) {
-                devices.on_heartbeat(received->src_id, now);
+                if (const auto change = devices.on_heartbeat(received->src_id, now))
+                    log_state_change(*change);
                 std::cout << "Heartbeat: " << device_name(received->src_id) << std::endl;
             } else {
                 devices.on_registered(received->src_id, now);
@@ -221,6 +244,36 @@ int main()
         return 1;
     }
 
+    // 创建定时器 timer_fd (单调时间，开启非阻塞与 )
+    const int timer_fd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    // 创建定时器失败
+    if (timer_fd < 0) { 
+        std::cerr << "timerfd_create failed: " << std::strerror(errno) << '\n';
+        close(epoll_fd);
+        close(server_fd);
+        return 1;
+    }
+
+    // 设置定时器周期
+    itimerspec interval{};
+    interval.it_value.tv_nsec = 100000000; // 多久后触发第一次
+    interval.it_interval.tv_nsec = 100000000; // 以后触发的间隔
+
+    // 注册入epoll 
+    epoll_event timer_event{}; // 创建 事件登记表
+    timer_event.events = EPOLLIN; // 监听timer_fd
+    timer_event.data.fd = timer_fd; // epoll有事件所通知的事件fd 
+
+    // 校验定时器成功 与 是否加入 epoll事件之中 
+    if (timerfd_settime(timer_fd, 0, &interval, nullptr) < 0 || // 正式启动并配置定时器
+        epoll_ctl(epoll_fd, EPOLL_CTL_ADD, timer_fd, &timer_event) < 0) {
+        std::cerr << "timerfd setup failed: " << std::strerror(errno) << '\n';
+        close(timer_fd);
+        close(epoll_fd);
+        close(server_fd);
+        return 1;
+    }
+
     // 6. 创建连接管理器
     ConnectionManager connections;
     DeviceManager devices;
@@ -243,6 +296,23 @@ int main()
         // 遍历发生的 FD 事件
         for (int i = 0; i < ready; ++i) {
             const int fd = events[i].data.fd; // 当前事件连接的索引fd
+
+            // 若 定时器 定时触发
+            if (fd == timer_fd) {
+                // 读取定时器到期多少次
+                std::uint64_t expirations; // expirations 记录的是定时器到期次数
+                const ssize_t count = read(timer_fd, &expirations, sizeof(expirations)); 
+                // 判断是否读取成功
+                if (count == sizeof(expirations)) { // read读取次数 == 到期次数
+                    // 加载所有状态变化的设备
+                    for (const auto& change : devices.check_timeouts(std::chrono::steady_clock::now()))
+                        log_state_change(change);
+                } else if (count < 0 && errno != EAGAIN && errno != EINTR) { // 读取失败
+                    std::cerr << "timerfd read failed: " << std::strerror(errno) << '\n';
+                }
+                continue;
+            }
+
             // 若服务器发出事件，此时fd对应服务器的
             if (fd == server_fd) {
                 while (true) {
@@ -329,6 +399,7 @@ int main()
             }
         }
     }
+    close(timer_fd);
     close(epoll_fd);
     close(server_fd);
     return 1;

@@ -36,7 +36,7 @@ public:
 
     // 登记设备
     DeviceStateChange on_registered(message::DeviceId id, TimePoint now);
-    // 处理设备心跳
+    // 处理设备心跳是否存活 / 掉线后确认连接
     std::optional<DeviceStateChange> on_heartbeat(message::DeviceId id, TimePoint now);
     // 处理设备断开连接
     std::optional<DeviceStateChange> on_disconnected(message::DeviceId id);

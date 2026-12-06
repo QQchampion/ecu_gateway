@@ -12,7 +12,7 @@ DeviceStateChange DeviceManager::on_registered(message::DeviceId id, TimePoint n
     return {id, previous, DeviceState::ONLINE};
 }
 
-// 处理设备心跳
+// 处理设备心跳是否存活 / 掉线后确认连接
 std::optional<DeviceStateChange> DeviceManager::on_heartbeat(message::DeviceId id, TimePoint now)
 {
     if (!is_active(id)) return std::nullopt;
@@ -39,12 +39,14 @@ std::optional<DeviceStateChange> DeviceManager::on_disconnected(message::DeviceI
 {
     // 检查设备活跃情况
     if (active_devices_.erase(id) == 0) return std::nullopt;
+    // erase：从集合中删除指定的元素，并返回实际删除的元素数量；1成功删除，0失败删除
+    
     // 设备设置为状态等信息
     auto& device = devices_.at(id);
     const auto previous = device.state;
     device.state = DeviceState::OFFLINE;
     device.recovery_count = 0;
-    device.last_recovery_heartbeat = TimePoint{};
+    device.last_recovery_heartbeat = TimePoint{}; // 时间置为默认初始时间
     if (previous == DeviceState::OFFLINE) return std::nullopt;
     // 更新设备状态变化记录
     return DeviceStateChange{id, previous, DeviceState::OFFLINE};
@@ -68,6 +70,7 @@ std::vector<DeviceStateChange> DeviceManager::check_timeouts(TimePoint now)
             changes.push_back({id, previous, next});
         }
     }
+    // 返回值为，状态发生变化的设备及其先前与现在状态
     return changes;
 }
 
@@ -89,5 +92,5 @@ std::optional<DeviceInfo> DeviceManager::info(message::DeviceId id) const
 // 判断设备是否活跃
 bool DeviceManager::is_active(message::DeviceId id) const
 {
-    return active_devices_.find(id) != active_devices_.end();
+    return active_devices_.find(id) != active_devices_.end(); // 找到返回1
 }
