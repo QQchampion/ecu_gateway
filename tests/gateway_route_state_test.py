@@ -34,10 +34,14 @@ def collect(seconds):
             log += os.read(pipe.fileno(), 4096).decode()
 
 # 等待某段指定日志出现
-def expect(text, seconds=1):
-    until = time.monotonic() + seconds
-    while text not in log and time.monotonic() < until:
-        collect(0.1)
+def expect(text, seconds=1): # (期望日志找到的内容，最多等待多少秒)
+    until = time.monotonic() + seconds # 计算截止时间
+    while text not in log and time.monotonic() < until: # 没找到且未超时
+        collect(0.1) # 收集接下来 0.1 秒内产生的日志
+
+    # 断言：让程序自动检查某个条件是否成立，如果不成立，就报错，告诉你程序没有达到预期结果
+        # 若成立，程序通过，继续执行；
+        # 若不成立，抛出 AssertionError，测试失败
     assert text in log, f"missing {text!r}: {log!r}"
 
 # TCP 通信测试函数
@@ -47,9 +51,9 @@ def connect():
     sockets.append(sock)
     return sock
 
-# 目标 ECU 是否真的收到了 Gateway 转发的 STATUS
+# 检查消息中的 seq 序号是否符合预期
 def forwarded(sock, seq):
-    size = struct.unpack("!I", sock.recv(4))[0]
+    size = struct.unpack("!I", sock.recv(4))[0] # 获取报文长度
     data = b""
     while len(data) < size:
         data += sock.recv(size - len(data))
@@ -58,12 +62,15 @@ def forwarded(sock, seq):
 # 验证目标设备没有收到 STATUS
 def rejected(sock):
     try:
+        # sock.recv(1):只关心是否接收到而具体内容，故只收1个字节，
         assert not sock.recv(1), "STATUS was forwarded"
     except socket.timeout:
         pass
 
 
 try:
+
+    # === 第一阶段：设备连接与登记 === 
     # 等待 Gateway 启动成功
     expect("Gateway listening")
     # Power、Cluster 创建两个 TCP 连接
@@ -80,7 +87,7 @@ try:
     # 检查 Cluster 是否真的收到了序号为 2 的消息
     forwarded(cluster, 2)
 
-    # A socket without registration has no device state and cannot route STATUS.
+    # === 第二阶段：测试未登记设备 === 
     # 创建一个新的 TCP 连接
     unknown = connect()
     # 故意冒充 Power ECU
@@ -88,6 +95,7 @@ try:
     # 验证 Cluster 没有收到这条消息
     rejected(cluster)
 
+    # === 第三阶段：Power 进入 DEGRADED === 
     # 等待最多 4 秒，观察 Power ECU 是否从 ONLINE 变成 DEGRADED
     expect("State: Power ECU ONLINE -> DEGRADED", 4)
     # Cluster 发送心跳
@@ -104,6 +112,7 @@ try:
     send(power, 1, 3, 1, 7)
     forwarded(cluster, 7)
 
+    # === 第四阶段：Cluster 进入 OFFLINE ===     
     expect("State: Cluster ECU DEGRADED -> OFFLINE", 7)
     send(power, 1, 4, 4, 8)
     send(power, 1, 4, 4, 81)
@@ -117,19 +126,30 @@ try:
     send(power, 1, 3, 1, 12)
     forwarded(cluster, 12)
 
+    # === 第五阶段：Power 进入 OFFLINE === 
+    # Cluster 循环发送心跳
     for seq in range(20, 28):
         time.sleep(0.85)
         send(cluster, 3, 4, 4, seq)
+    # POWER由于没有心跳而掉线
     expect("State: Power ECU DEGRADED -> OFFLINE")
-    send(power, 1, 3, 1, 13)
+    send(power, 1, 3, 1, 13) # 上报状态
     rejected(cluster)
     expect("route sender unavailable: Power ECU")
-    send(power, 1, 4, 4, 14)
+
+    # 第一次心跳：
+    send(power, 1, 4, 4, 14) # power向网关发送心跳
+    send(power, 1, 3, 1, 141) # power向网关发送状态上报
+    rejected(cluster)
+
+    # 第二次心跳：
     send(power, 1, 4, 4, 15)
     expect("State: Power ECU OFFLINE -> ONLINE")
     send(power, 1, 3, 1, 16)
     forwarded(cluster, 16)
     print("PASS: state based STATUS admission and heartbeat recovery")
+
+
 finally:
     for sock in sockets:
         sock.close()

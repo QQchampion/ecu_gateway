@@ -8,6 +8,7 @@ import sys
 import time
 
 
+# 按 Gateway 协议构造 JSON 消息，并加上 4 字节长度前缀发送
 def send_message(sock, src, dst, kind, seq=1, payload=None):
     body = json.dumps({"src_id": src, "dst_id": dst, "msg_type": kind,
                        "seq": seq, "payload": {} if payload is None else payload}).encode()
@@ -29,9 +30,19 @@ def closed(sock):
         return False
 
 
-def status(sock, src=1):
-    send_message(sock, src, 3, 1, 2, {"speed_kmh": 60.0, "rpm": 2000,
+# 发送 Power ECU 到 Cluster ECU 的合法 STATUS；seq 用于区分断连前后的消息
+def status(sock, src=1, seq=2):
+    send_message(sock, src, 3, 1, seq, {"speed_kmh": 60.0, "rpm": 2000,
                                      "coolant_temp_c": 85.0, "engine_status": "RUNNING"})
+
+
+# 从 Cluster 的 TCP 连接读取完整帧，确认实际收到指定 seq 的 STATUS
+def forwarded(sock, seq):
+    size = struct.unpack("!I", sock.recv(4))[0]
+    body = b""
+    while len(body) < size:
+        body += sock.recv(size - len(body))
+    assert json.loads(body)["seq"] == seq
 
 
 gateway = subprocess.Popen([sys.argv[1]], stdout=subprocess.PIPE,
@@ -51,6 +62,7 @@ def expect_log(message, count=1):
 
 
 try:
+    # 等待 Gateway 开始监听，避免客户端连接早于服务启动
     for _ in range(50):
         try:
             probe = connect()
@@ -61,6 +73,7 @@ try:
     else:
         raise AssertionError("Gateway did not start")
 
+    # === 第一阶段：Power 和 Cluster 登记，建立正常路由基线 ===
     power = connect(); sockets.append(power)
     send_message(power, 1, 4, 4)
     expect_log("Registered: Power ECU")
@@ -72,7 +85,11 @@ try:
     cluster = connect(); sockets.append(cluster)
     send_message(cluster, 3, 4, 4)
     expect_log("Registered: Cluster ECU")
+    # 断连前的 STATUS 必须由 Cluster 实际收到
+    status(power, seq=20)
+    forwarded(cluster, 20)
 
+    # === 第二阶段：拒绝重复登记、未登记业务消息和冒用身份 ===
     duplicate = connect(); sockets.append(duplicate)
     send_message(duplicate, 1, 4, 4)
     assert closed(duplicate), "duplicate identity accepted"
@@ -90,17 +107,23 @@ try:
     assert log.count("Heartbeat: Power ECU") == 1, "forged identity updated heartbeat"
     assert not closed(power), "forged identity affected POWER_ECU"
 
-    status(power)
+    # 消费断连前最后一条 STATUS，避免旧帧干扰重连后的 seq 验证
+    status(power, seq=22)
+    forwarded(cluster, 22)
     assert not closed(power), "POWER_ECU disconnected after repeat heartbeat"
     assert not closed(cluster), "CLUSTER_ECU disconnected"
+    # === 第三阶段：确认旧连接已清理，再用相同 Device ID 重新登记 ===
     power.close()
     expect_log("Disconnected: Power ECU")
     replacement = connect(); sockets.append(replacement)
     send_message(replacement, 1, 4, 4)
     expect_log("Registered: Power ECU", 2)
-    status(replacement)
+    # 新连接发送不同 seq 的 STATUS，验证 Cluster 实际收到且路由恢复
+    status(replacement, seq=21)
+    forwarded(cluster, 21)
     assert not closed(replacement), "re-registered POWER_ECU disconnected"
     print("PASS: registration, repeat heartbeat, duplicate, unregistered and forged source")
+    # 提供 ECU 程序参数时，继续验证真实 Power/Cluster 客户端可重新接入
     if len(sys.argv) == 4:
         replacement.close()
         cluster.close()
