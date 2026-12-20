@@ -1,6 +1,7 @@
 /*
 该文件作用：
-声明 UART 帧的长度限制、CRC-16/MODBUS 校验接口和业务消息编码接口。
+
+声明 UART 帧长度限制、CRC 校验和从业务消息编码为完整串口帧的接口。
 */
 
 #pragma once
@@ -12,8 +13,8 @@
 #include <optional>
 #include <vector>
 
-// UART 业务消息头长度：5 字节
-constexpr std::size_t kUartBusinessHeaderLength = 5;
+// UART 业务消息头长度：7 字节
+constexpr std::size_t kUartBusinessHeaderLength = 7;
 
 // UART 业务数据最大长度：1024 字节
 constexpr std::size_t kMaxUartBusinessLength = 1024;

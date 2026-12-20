@@ -1,7 +1,15 @@
+/*
+该文件作用：
+
+启动 Gateway 并在同一 epoll 循环中分发 TCP、UART 和定时器事件。处理 TCP 设备管理与业务路由，接收并记录 UART 消息。
+*/
+
 #include "message/MessageJsonCodec.h"
 #include "gateway/ConnectionManager.h"
 #include "gateway/DeviceManager.h"
 #include "gateway/TcpSender.h"
+#include "gateway/UartPort.h"
+#include <cstdlib>
 #include "protocol/TcpFrameCodec.h"
 #include <arpa/inet.h>
 #include <cerrno>
@@ -18,7 +26,8 @@
 
 namespace {
 
-// 将设置为非阻塞sockect
+// 保留现有文件状态标志并开启非阻塞模式。
+//（输入：待配置的 fd；输出：配置是否成功）
 bool set_nonblocking(int fd)
 {
     // 读取 Socket 的属性
@@ -27,6 +36,8 @@ bool set_nonblocking(int fd)
     return flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) >= 0;
 }
 
+// 为设备标识选择日志中使用的名称。
+//（输入：设备 ID；输出：设备名称，未知 ID 返回 Unknown）
 const char* device_name(message::DeviceId id)
 {
     switch (id) {
@@ -39,7 +50,8 @@ const char* device_name(message::DeviceId id)
     return "Unknown";
 }
 
-// 将枚举enum类型转化为字符串(enum class没办法输出)
+// 为设备在线状态选择日志名称。
+//（输入：设备状态；输出：状态名称，未知状态返回 UNKNOWN）
 const char* state_name(DeviceState state)
 {
     switch (state) {
@@ -50,7 +62,8 @@ const char* state_name(DeviceState state)
     return "UNKNOWN";
 }
 
-// 加载设备前后的状态
+// 把设备状态变化写入 Gateway 日志。
+//（输入：含设备及前后状态的变更记录；输出：无，写入标准输出）
 void log_state_change(const DeviceStateChange& change)
 {
     std::cout << "State: " << device_name(change.id) << " "
@@ -58,6 +71,8 @@ void log_state_change(const DeviceStateChange& change)
               << " -> " << state_name(change.new_state) << std::endl;
 }
 
+// 为发动机状态选择日志名称。
+//（输入：发动机状态；输出：状态名称，未知状态返回 UNKNOWN）
 const char* engine_status_name(message::EngineStatus status)
 {
     switch (status) {
@@ -69,7 +84,8 @@ const char* engine_status_name(message::EngineStatus status)
     return "UNKNOWN";
 }
 
-// 关闭 Socket 的套件字
+// 取消 TCP 客户端监听，记录断开并清理连接和设备状态。
+//（输入：epoll fd、连接管理器、设备管理器和客户端 fd；输出：无，释放该连接）
 void close_client(int epoll_fd, ConnectionManager& connections, DeviceManager& devices, int fd)
 {
     // 找到设备对应的连接
@@ -86,7 +102,8 @@ void close_client(int epoll_fd, ConnectionManager& connections, DeviceManager& d
     close(fd);
 }
 
-// 处理接收到消息
+// 解码 TCP 字节，处理心跳注册，并按设备状态转发符合要求的 STATUS。
+//（输入：epoll fd、两个管理器、连接及本次字节区间；输出：接收连接能否继续处理）
 bool process_data(int epoll_fd, ConnectionManager& connections, DeviceManager& devices, int fd, Connection& connection,
                   const std::uint8_t* data, std::size_t size)
 {
@@ -184,13 +201,31 @@ bool process_data(int epoll_fd, ConnectionManager& connections, DeviceManager& d
     return true;
 }
 
+// 接收 UartPort 返回的解码结果，记录成功解析的消息和异常统计
+//（输入：本批 UART 解码结果；输出：无，将消息和异常分别写入日志）
+void handle_uart_messages(const UartDecodeResult& result)
+{
+    for (const auto& message : result.messages) {
+        std::cout << "UART received: src=" << device_name(message.src_id)
+                  << " dst=" << device_name(message.dst_id)
+                  << " type=" << static_cast<unsigned>(message.msg_type)
+                  << " seq=" << message.seq << std::endl;
+    }
+    if (result.invalid_lengths || result.crc_errors || result.invalid_messages || result.timeouts) {
+        std::cerr << "UART decode: lengths=" << result.invalid_lengths
+                  << " crc=" << result.crc_errors << " messages=" << result.invalid_messages
+                  << " timeouts=" << result.timeouts << '\n';
+    }
+}
+
 }  // namespace
 
+// 初始化通信资源，在同一事件循环处理 TCP、UART 和定时器。
+//（输入：无函数参数，可通过环境变量指定串口路径；输出：进程退出状态）
 int main()
 {
-    // 1、创建TCP通信套接字
+    // 1、创建TCP通信Socket套接字
     // (使用 IPv4, 使用面向字节流的 TCP, 自动选择对应协议)
-    // 1. 创建服务器Socket
     const int server_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (server_fd < 0) { // 创建失败，会返回负数
         // 校验socket是否成功
@@ -203,7 +238,6 @@ int main()
         return 1;
     }
 
-    // 2、绑定 ip 和 端口
     // 2. 绑定IP和端口
     // 创建IP和端口
     sockaddr_in address{};
@@ -224,7 +258,6 @@ int main()
     }
 
     // 3、开始监听
-    // 3. 开始监听
     if (listen(server_fd, SOMAXCONN) < 0) {
         std::cerr << "listen failed: " << std::strerror(errno) << '\n';
         close(server_fd);
@@ -283,6 +316,18 @@ int main()
     }
 
     // 6. 创建连接管理器
+        // 6.1 创建串口对象
+    UartPort uart;
+        // 6.2 获取环境变量
+    if (const char* path = std::getenv("GATEWAY_UART_DEVICE"); path && *path) { // std::getenv("GATEWAY_UART_DEVICE")：从系统环境变量中获取串口设备路径
+        // 6.3 打开串口
+        if (const auto error = uart.open(path, epoll_fd)) {
+            std::cerr << "UART open failed for " << path << ": " << error.message() << '\n';
+        } else {
+            std::cout << "UART listening on " << path << std::endl;
+        }
+    }
+
     ConnectionManager connections;
     DeviceManager devices;
     std::cout << "Gateway listening on 127.0.0.1:5000" << std::endl;
@@ -302,6 +347,7 @@ int main()
         }
 
         // 遍历发生的 FD 事件
+        bool timer_elapsed = false;
         for (int i = 0; i < ready; ++i) {
             const int fd = events[i].data.fd; // 当前事件连接的索引fd
 
@@ -312,6 +358,7 @@ int main()
                 const ssize_t count = read(timer_fd, &expirations, sizeof(expirations)); 
                 // 判断是否读取成功
                 if (count == sizeof(expirations)) { // read读取次数 == 到期次数
+                    timer_elapsed = true; // 本轮 epoll 事件中，定时器已经触发，稍后需要检查 UART 接收超时
                     // 加载所有状态变化的设备
                     for (const auto& change : devices.check_timeouts(std::chrono::steady_clock::now()))
                         log_state_change(change);
@@ -360,7 +407,22 @@ int main()
             }
             // 若不是服务器发生事件，而是其余客户但发出
             // 1.查找对应时间对应的连接
-            // 1.查找对应fd对应的连接
+
+            // 若事件为串口的fd
+            if (fd == uart.fd()) {
+                // 处理串口事件
+                const auto result = uart.handle_events(events[i].events, UartPort::Clock::now());
+                // 处理解码结果
+                handle_uart_messages(result.decoded);
+                // 处理断开
+                if (result.disconnected) {
+                    std::cerr << "UART disconnected";
+                    if (result.error) std::cerr << ": " << result.error.message();
+                    std::cerr << '\n';
+                }
+                continue;
+            }
+            // 若是TCP客户端的fd
             Connection* connection = connections.find_by_fd(fd);
             if (!connection) continue;
             bool disconnect = false;
@@ -406,7 +468,10 @@ int main()
                 close_client(epoll_fd, connections, devices, fd);
             }
         }
+        if (timer_elapsed)
+            handle_uart_messages(uart.check_receive_timeout(UartPort::Clock::now()));
     }
+    uart.close();
     close(timer_fd);
     close(epoll_fd);
     close(server_fd);

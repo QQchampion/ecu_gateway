@@ -1,12 +1,12 @@
+/*
+该文件作用：
+
+声明 UART 增量解码接口及解析结果。调用方可检查未完成的候选帧，并驱动超时恢复。
+*/
+
 #pragma once
 
 #include "protocol/UartFrameCodec.h"
-
-/*
-该文件作用：声明 UART 接收解码器接口及每次解析返回的消息和错误计数。
-UartFrameCodec 负责业务数据转换
-UartFrameDecoder 负责从连续字节流中提取完整帧
-*/
 
 // UART 接收解码器的对外接口
 struct UartDecodeResult
@@ -22,11 +22,9 @@ struct UartDecodeResult
 class UartFrameDecoder
 {
 public:
-    // nullopt indicates a null pointer with a nonzero size.
     // 接收新数据并尝试解析
     //（输入：本批数据的指针及长度；输出：本次解析结果，非零长度配空指针时返回 std::nullopt。）
     std::optional<UartDecodeResult> feed(const std::uint8_t *data, std::size_t size);
-    // The caller owns the timer. Expire the pending candidate and rescan its suffix.
     // 接收超时后放弃当前候选帧并重新扫描
     //（输入：无，由调用方在接收超时时调用；输出：本次超时处理的消息及错误计数。）
     UartDecodeResult on_receive_timeout();

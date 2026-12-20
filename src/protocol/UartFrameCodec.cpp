@@ -1,6 +1,7 @@
 /*
 该文件作用：
-实现业务消息与 UART 二进制字段之间的转换。编码时写入帧头和长度并追加 CRC，解码时还原已通过帧校验的业务数据。
+
+在统一业务消息与 UART 二进制帧之间转换，并计算 CRC。校验消息头和各类载荷字段。
 */
 
 #include "protocol/UartFrameCodec.h"
@@ -8,7 +9,6 @@
 
 #include <array>
 #include <cmath>
-#include <limits>
 #include <string_view>
 #include <utility>
 
@@ -26,7 +26,7 @@ namespace
     constexpr std::array results{ControlResult::SUCCESS, ControlResult::FAILED};
     constexpr std::size_t kMaxResponseText = 128;
 
-    // 检查 枚举值 并 转化为UART协议编号
+    // 在映射表中查找枚举值并换算为 UART 线上编号。
     //（输入：枚举值、线上编号映射表和起始编号；输出：对应的 UART 编号，找不到时返回 std::nullopt。）
     template <typename Enum, std::size_t N>
     std::optional<std::uint8_t> wire_value(Enum value, const std::array<Enum, N> &values,
@@ -42,7 +42,6 @@ namespace
     }
 
     // 按高字节、低字节的顺序追加一个 16 位字段。
-    // 大端序插入2个字节
     //（输入：目标字节数组和待写入的 16 位值；输出：无，按大端序追加两个字节。）
     void append_be16(Bytes &bytes, std::uint16_t value)
     {
@@ -50,14 +49,12 @@ namespace
         bytes.push_back(static_cast<std::uint8_t>(value));
     }
 
-    // 统一消息模型使用 32 位序列号，编码前检查其是否能用有效的 16 位线上值表示。
-    // 检查 目标、发送方 和 序列号 是否合规
+    // 校验发送方、接收方和非零业务序列号。
     //（输入：发送方 ID、接收方 ID 和业务序列号；输出：布尔值，指示三个值是否满足 UART 协议限制。）
     bool valid_header(std::uint8_t src, std::uint8_t dst, std::uint32_t seq)
     {
         return src >= 1 && src <= 5 && dst >= 1 && dst <= 5 &&
-               seq > 0 && seq <= std::numeric_limits<std::uint16_t>::max();
-        // 返回布尔值：true or flase
+               seq != 0;
     }
 
     // 检查 控制结果 与 错误码 是否为协议允许的组合。
@@ -258,8 +255,11 @@ std::optional<std::vector<std::uint8_t>> encode_uart_frame(const message::Messag
     // 创建UART帧的字节数组,插入帧头、目标、发送方 和 类型
     Bytes frame{uart_detail::kHeader[0], uart_detail::kHeader[1], 0, 0, src, dst,
                 static_cast<std::uint8_t>(message.msg_type)};
-    // 插入非零业务序列号
-    append_be16(frame, static_cast<std::uint16_t>(message.seq)); 
+    // 插入四字节大端业务序列号
+    frame.push_back(static_cast<std::uint8_t>(message.seq >> 24));
+    frame.push_back(static_cast<std::uint8_t>(message.seq >> 16));
+    frame.push_back(static_cast<std::uint8_t>(message.seq >> 8));
+    frame.push_back(static_cast<std::uint8_t>(message.seq));
     // 插入消息具体业务Payload
     if (!append_payload(message, frame))
         return std::nullopt;
@@ -282,7 +282,7 @@ std::optional<message::Message> uart_detail::decode_business_message(const std::
 {
     if (size < kUartBusinessHeaderLength || size > kMaxUartBusinessLength)
         return std::nullopt;
-    const auto seq = read_be16(data + 3);
+    const auto seq = uart_detail::read_be32(data + 3);
     if (!valid_header(data[0], data[1], seq))
         return std::nullopt;
 

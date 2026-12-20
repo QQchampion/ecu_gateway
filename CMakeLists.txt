@@ -78,3 +78,22 @@ target_include_directories(uart_protocol PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/incl
 
 add_executable(uart_frame_codec_test tests/uart_frame_codec_test.cpp)
 target_link_libraries(uart_frame_codec_test PRIVATE uart_protocol)
+
+add_library(uart_port STATIC src/gateway/UartPort.cpp)
+target_link_libraries(uart_port PUBLIC uart_protocol)
+target_link_libraries(gateway PRIVATE uart_port)
+target_link_libraries(gateway_send_failure_test PRIVATE uart_port)
+
+add_executable(uart_port_pty_test tests/uart_port_pty_test.cpp)
+target_link_libraries(uart_port_pty_test PRIVATE uart_port)
+target_link_options(uart_port_pty_test PRIVATE "LINKER:--wrap=write")
+
+enable_testing()
+add_test(NAME uart_port_pty COMMAND uart_port_pty_test)
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    add_test(NAME gateway_uart_pty
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/gateway_uart_pty_test.py
+                     $<TARGET_FILE:gateway>)
+    set_tests_properties(gateway_uart_pty PROPERTIES RUN_SERIAL TRUE)
+endif()

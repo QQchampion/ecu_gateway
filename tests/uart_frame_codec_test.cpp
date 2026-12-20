@@ -1,6 +1,7 @@
 /*
 该文件作用：
-验证 UART 的 CRC 标准向量、参考帧、消息往返编解码及输入边界，并验证字节流分段、连续帧和坏帧恢复。
+
+验证 UART 编解码、固定 CRC 与参考帧、消息字段边界及增量接收中的异常恢复。
 */
 
 #include "protocol/UartFrameCodec.h"
@@ -18,11 +19,11 @@ using namespace message;
 using Bytes = std::vector<std::uint8_t>;
 
 const std::array<Bytes, 5> golden{{
-    {0xAA, 0x55, 0x00, 0x05, 0x02, 0x04, 0x04, 0x00, 0x01, 0xA4, 0xE3},
-    {0xAA, 0x55, 0x00, 0x08, 0x05, 0x02, 0x02, 0x00, 0x2A, 0x01, 0x01, 0x01, 0x52, 0x6C},
-    {0xAA, 0x55, 0x00, 0x09, 0x02, 0x05, 0x03, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x00, 0x52, 0x25},
-    {0xAA, 0x55, 0x00, 0x0C, 0x01, 0x03, 0x01, 0x12, 0x34, 0x02, 0x58, 0x07, 0xD0, 0xFF, 0x85, 0x02, 0x71, 0xBF},
-    {0xAA, 0x55, 0x00, 0x0F, 0x02, 0x05, 0x03, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x06, 0xE6, 0x88, 0x90, 0xE5, 0x8A, 0x9F, 0xBD, 0xB6},
+    {0xAA, 0x55, 0x00, 0x07, 0x02, 0x04, 0x04, 0x00, 0x00, 0x00, 0x01, 0x52, 0x59},
+    {0xAA, 0x55, 0x00, 0x0A, 0x05, 0x02, 0x02, 0x00, 0x00, 0x00, 0x2A, 0x01, 0x01, 0x01, 0xFB, 0x54},
+    {0xAA, 0x55, 0x00, 0x0B, 0x02, 0x05, 0x03, 0x00, 0x00, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x00, 0xAE, 0xF0},
+    {0xAA, 0x55, 0x00, 0x0E, 0x01, 0x03, 0x01, 0x00, 0x00, 0x12, 0x34, 0x02, 0x58, 0x07, 0xD0, 0xFF, 0x85, 0x02, 0xCB, 0x6E},
+    {0xAA, 0x55, 0x00, 0x11, 0x02, 0x05, 0x03, 0x00, 0x00, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x06, 0xE6, 0x88, 0x90, 0xE5, 0x8A, 0x9F, 0xD1, 0x51},
 }};
 
 // 判断测试结果是否符合预期
@@ -67,16 +68,16 @@ void test_boundaries(const Message& heartbeat, const Message& response, const Me
 
     // 最大边界测试
     payload.message = std::string(128, 'x');
-    candidate.seq = 65535;
+    candidate.seq = std::numeric_limits<std::uint32_t>::max();
     const auto max_response = encode_uart_frame(candidate);
     // 检查编码是否成功、完整帧长度是否正确、文本长度字段是否为128
-    check(max_response && max_response->size() == 143 && (*max_response)[12] == 128,
+    check(max_response && max_response->size() == 145 && (*max_response)[14] == 128,
           "maximum control text and sequence");
 
     // 最大序列号测试
     UartFrameDecoder decoder;
     const auto decoded = feed(decoder, *max_response);
-    check(decoded.messages.size() == 1 && decoded.messages[0].seq == 65535 &&
+    check(decoded.messages.size() == 1 && decoded.messages[0].seq == candidate.seq &&
           std::get<ControlRespPayload>(decoded.messages[0].payload).message == payload.message,
           "maximum control response round trip");
 
@@ -92,9 +93,33 @@ void test_boundaries(const Message& heartbeat, const Message& response, const Me
     check(!encode_uart_frame(candidate), "inconsistent result and error rejected");
 
     candidate = heartbeat;
-    for (const auto seq : {0u, 65536u}) {
-        candidate.seq = seq;
-        check(!encode_uart_frame(candidate), "sequence outside UART range");
+    candidate.seq = 0;
+    check(!encode_uart_frame(candidate), "zero sequence rejected");
+
+    // 保存一个序列号及其预期的大端字节序列。
+    struct SequenceCase {
+        std::uint32_t value; // 业务序列号
+        std::array<std::uint8_t, 4> wire; // 线上四个字节
+    };
+    const SequenceCase sequences[] = {
+        {1, {0, 0, 0, 1}},
+        {65535, {0, 0, 0xFF, 0xFF}},
+        {65536, {0, 1, 0, 0}},
+        {0x12345678, {0x12, 0x34, 0x56, 0x78}},
+        {std::numeric_limits<std::uint32_t>::max(), {0xFF, 0xFF, 0xFF, 0xFF}},
+    };
+    for (const auto& sequence : sequences) {
+        candidate.seq = sequence.value;
+        const auto frame = encode_uart_frame(candidate);
+        check(frame && std::equal(sequence.wire.begin(), sequence.wire.end(), frame->begin() + 7),
+              "sequence encoded in big-endian order");
+
+        auto input = golden[0];
+        std::copy(sequence.wire.begin(), sequence.wire.end(), input.begin() + 7);
+        update_crc(input);
+        const auto result = feed(decoder, input);
+        check(result.messages.size() == 1 && result.messages[0].seq == sequence.value,
+              "big-endian sequence decoded");
     }
     candidate = heartbeat;
     candidate.dst_id = static_cast<DeviceId>(6);
@@ -150,7 +175,7 @@ void test_stream()
     for (const auto& frame : golden) append(stream, frame);
     check(feed(decoder, stream).messages.size() == golden.size(), "garbage, overlapping sync and glued frames");
 
-    for (const Bytes& prefix : {Bytes{0xAA, 0x55, 0, 4}, Bytes{0xAA, 0x55, 4, 1}}) {
+    for (const Bytes& prefix : {Bytes{0xAA, 0x55, 0, 6}, Bytes{0xAA, 0x55, 4, 1}}) {
         stream = prefix;
         append(stream, heartbeat);
         const auto result = feed(decoder, stream);
@@ -162,8 +187,8 @@ void test_stream()
     const auto crc_failure = feed(decoder, stream);
     check(crc_failure.crc_errors == 1 && crc_failure.messages.size() == 1, "CRC byte order and recovery");
 
-    // A valid frame can already be in the buffer when a corrupt outer candidate fails.
-    stream = {0xAA, 0x55, 0, 11};
+    // 外层候选校验失败时，缓冲区中可能已有一帧完整的有效消息。
+    stream = {0xAA, 0x55, 0, 13};
     append(stream, heartbeat);
     stream.insert(stream.end(), {0, 0});
     const auto nested = feed(decoder, stream);
@@ -181,22 +206,22 @@ void test_stream()
     stream[6] = 0xFF;
     reject_then_recover(stream);
     stream = heartbeat;
-    stream[8] = 0;
+    stream[10] = 0;
     reject_then_recover(stream);
     stream = golden[1];
-    stream[11] = 0x02;
+    stream[13] = 0x02;
     reject_then_recover(stream);
     stream = golden[3];
-    stream[9] = 0xFF;
+    stream[11] = 0xFF;
     reject_then_recover(stream);
     stream = golden[3];
-    stream[15] = 4;
+    stream[17] = 4;
     reject_then_recover(stream);
     stream = golden[2];
-    stream[12] = 1;
+    stream[14] = 1;
     reject_then_recover(stream);
     stream = golden[4];
-    stream[13] = 0xFF;
+    stream[15] = 0xFF;
     reject_then_recover(stream);
     stream = golden[1];
     stream[6] = 4;
@@ -205,10 +230,10 @@ void test_stream()
     stream = {0xAA, 0x55, 0x04, 0x00};
     stream.resize(kMaxUartFrameLength, 0);
     stream[6] = 4;
-    stream[8] = 1;
+    stream[10] = 1;
     check(feed(decoder, stream).crc_errors == 1 && !decoder.has_pending_data(),
           "1030-byte candidate reaches CRC without growing the pending buffer");
-    reject_then_recover(stream); // CRC-valid but a HEARTBEAT cannot contain 1019 payload bytes.
+    reject_then_recover(stream); // CRC-valid but a HEARTBEAT cannot contain 1017 payload bytes.
 
     stream = {0xAA, 0x55, 0x04, 0x00};
     append(stream, heartbeat);
