@@ -71,3 +71,10 @@ target_link_libraries(message_json_codec_test PRIVATE message_json_codec nlohman
 
 add_executable(connection_manager_test tests/connection_manager_test.cpp)
 target_link_libraries(connection_manager_test PRIVATE connection_manager)
+
+# UART 编解码独立构建，供 UART 单元测试链接。
+add_library(uart_protocol STATIC src/protocol/UartFrameCodec.cpp src/protocol/UartFrameDecoder.cpp)
+target_include_directories(uart_protocol PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
+add_executable(uart_frame_codec_test tests/uart_frame_codec_test.cpp)
+target_link_libraries(uart_frame_codec_test PRIVATE uart_protocol)
