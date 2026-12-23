@@ -149,6 +149,16 @@ UartPort::QueueResult UartPort::enqueue(const message::Message &message)
     return QueueResult::queued;
 }
 
+// 丢弃未发帧（输入：无；输出：无返回值，帧头已发送时保留剩余字节以维护串口帧边界）
+void UartPort::discard_unsent()
+{
+    while (send_queue_.size() > (send_offset_ == 0 ? 0U : 1U)) {
+        queued_bytes_ -= send_queue_.back().size();
+        send_queue_.pop_back();
+    }
+    // 保留可写监听，由原有发送事件处理空队列及监听更新错误。
+}
+
 // 更新可写事件监听，同时保留可读监听。
 // （输入：是否开启可写监听；输出：错误码，更新成功时为空）
 std::error_code UartPort::set_write_interest(bool enabled)
@@ -168,9 +178,7 @@ std::error_code UartPort::set_write_interest(bool enabled)
 // （输入：无，使用端口的发送状态；输出：错误码，写完或暂时不可写时为空）
 std::error_code UartPort::flush_writes()
 {
-    // 1. 判断队列是否为空
-    if (send_queue_.empty())
-        return {};
+    // 超时可能已撤销全部待发帧，空队列也要走末尾的 EPOLLOUT 注销路径。
     while (!send_queue_.empty())
     {
         // 2. 获取队首帧

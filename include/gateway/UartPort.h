@@ -52,6 +52,9 @@ public:
     //（输入：待发送消息；输出：入队结果）
     QueueResult enqueue(const message::Message& message);
 
+    // 丢弃尚未开始发送的帧（输入：无；输出：无返回值，保留已经发送一部分的帧）
+    void discard_unsent();
+
     // 处理串口读写事件
     //（输入：事件掩码和当前时间；输出：解码结果、断开状态及错误码）
     EventResult handle_events(std::uint32_t events, Clock::time_point now);

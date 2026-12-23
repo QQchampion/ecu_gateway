@@ -95,5 +95,8 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME gateway_uart_pty
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/gateway_uart_pty_test.py
                      $<TARGET_FILE:gateway>)
-    set_tests_properties(gateway_uart_pty PROPERTIES RUN_SERIAL TRUE)
+    add_test(NAME gateway_uart_reconnect
+             COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/tests/gateway_uart_reconnect_test.py
+                     $<TARGET_FILE:gateway>)
+    set_tests_properties(gateway_uart_pty gateway_uart_reconnect PROPERTIES RUN_SERIAL TRUE)
 endif()

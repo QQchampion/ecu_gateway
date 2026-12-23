@@ -1,7 +1,7 @@
 /*
 该文件作用：
 
-启动 Gateway 并在同一 epoll 循环中分发 TCP、UART 和定时器事件。处理 TCP 设备管理与业务路由，接收并记录 UART 消息。
+启动 Gateway 并在同一 epoll 循环中分发 TCP、UART 和定时器事件。处理 TCP 和 UART 的设备管理，以及动力状态和 BCM 控制路由。
 */
 
 #include "message/MessageJsonCodec.h"
@@ -102,9 +102,45 @@ void close_client(int epoll_fd, ConnectionManager& connections, DeviceManager& d
     close(fd);
 }
 
+// 保存唯一在途控制请求。UART 序列号由网关分配，隔离不同 TCP 会话及迟到响应。
+struct BcmControlRoute {
+    int owner{-1}; // 请求方 TCP fd，断开后置为 -1
+    std::uint32_t client_seq{}; // TCP 请求序号
+    std::uint32_t uart_seq{}; // 最近分配的 UART 请求序号
+    std::optional<UartPort::Clock::time_point> deadline; // 等待截止时间，有值表示在途
+};
+
+// 将控制结果送到原 TCP 连接（输入：事件循环、连接管理器、目标 fd、控制响应；输出：发送队列是否接受）
+bool send_control_response(int epoll_fd, ConnectionManager& connections, int fd, const message::Message& response)
+{
+    const auto json = message::serialize_message(response);
+    auto frame = json ? encode_tcp_frame(*json) : std::nullopt;
+    return frame && queue_tcp_frame(epoll_fd, connections, fd, std::move(*frame));
+}
+
+// 构造网关生成的失败响应（输入：TCP 请求序号和失败原因；输出：明确标记来源的控制响应）
+message::Message control_failure(std::uint32_t seq, const char* reason)
+{
+    return {message::DeviceId::GATEWAY, message::DeviceId::EXTERNAL_CLIENT,
+            message::MessageType::CONTROL_RESP, seq,
+            message::ControlRespPayload{message::ControlResult::FAILED, message::ErrorCode::EXECUTION_FAILED, reason}};
+}
+
+// 完成在途请求（输入：控制记录、响应及事件循环上下文；输出：无返回值，释放请求并回送仍连接的请求方）
+void finish_control(BcmControlRoute& route, message::Message response, int epoll_fd,
+                    ConnectionManager& connections, DeviceManager& devices)
+{
+    route.deadline.reset();
+    response.seq = route.client_seq;
+    if (route.owner >= 0 && !send_control_response(epoll_fd, connections, route.owner, response))
+        close_client(epoll_fd, connections, devices, route.owner);
+    route.owner = -1;
+}
+
 // 解码 TCP 字节，处理心跳注册，并按设备状态转发符合要求的 STATUS。
 //（输入：epoll fd、两个管理器、连接及本次字节区间；输出：接收连接能否继续处理）
 bool process_data(int epoll_fd, ConnectionManager& connections, DeviceManager& devices, int fd, Connection& connection,
+                  UartPort& uart, BcmControlRoute& control,
                   const std::uint8_t* data, std::size_t size)
 {
     // 获取数据并校验帧
@@ -145,6 +181,38 @@ bool process_data(int epoll_fd, ConnectionManager& connections, DeviceManager& d
         if (!connection.device_id || *connection.device_id != received->src_id) {
             std::cerr << "protocol error: unregistered or mismatched source\n";
             return false;
+        }
+        if (received->src_id == message::DeviceId::EXTERNAL_CLIENT &&
+            received->dst_id == message::DeviceId::BCM_ECU &&
+            received->msg_type == message::MessageType::CONTROL_REQ) {
+            const char* failure = nullptr;
+            // 相同会话的重复序号仍由原请求完成，避免同一个序号产生两条响应。
+            if (control.deadline && control.owner == fd && control.client_seq == received->seq)
+                continue;
+            if (control.deadline) {
+                failure = "BCM_BUSY";
+            } else if (uart.fd() < 0 || devices.state(message::DeviceId::BCM_ECU) != DeviceState::ONLINE) {
+                failure = "BCM_UNAVAILABLE";
+            } else if (control.uart_seq == UINT32_MAX) {
+                failure = "BCM_SEQUENCE_EXHAUSTED";
+            } else {
+                auto request = *received;
+                request.seq = ++control.uart_seq;
+                if (uart.enqueue(request) == UartPort::QueueResult::queued) {
+                    control.owner = fd;
+                    control.client_seq = received->seq;
+                    control.deadline = UartPort::Clock::now() + std::chrono::seconds(2);
+                    continue;
+                }
+                if (uart.fd() < 0) {
+                    if (const auto change = devices.on_disconnected(message::DeviceId::BCM_ECU))
+                        log_state_change(*change);
+                }
+                failure = "BCM_UART_SEND_FAILED";
+            }
+            if (!send_control_response(epoll_fd, connections, fd, control_failure(received->seq, failure)))
+                return false;
+            continue;
         }
         // 校验 STATUS 消息
         std::cout << "Route target: " << device_name(received->dst_id) << '\n';
@@ -202,14 +270,34 @@ bool process_data(int epoll_fd, ConnectionManager& connections, DeviceManager& d
 }
 
 // 接收 UartPort 返回的解码结果，记录成功解析的消息和异常统计
-//（输入：本批 UART 解码结果；输出：无，将消息和异常分别写入日志）
-void handle_uart_messages(const UartDecodeResult& result)
+//（输入：本批 UART 解码结果、设备管理器、控制记录和 TCP 事件循环上下文；输出：无返回值，更新 BCM 心跳并记录日志）
+void handle_uart_messages(const UartDecodeResult& result, DeviceManager& devices, BcmControlRoute& control,
+                          int epoll_fd, ConnectionManager& connections)
 {
     for (const auto& message : result.messages) {
         std::cout << "UART received: src=" << device_name(message.src_id)
                   << " dst=" << device_name(message.dst_id)
                   << " type=" << static_cast<unsigned>(message.msg_type)
                   << " seq=" << message.seq << std::endl;
+        if (message.src_id == message::DeviceId::BCM_ECU &&
+            message.dst_id == message::DeviceId::EXTERNAL_CLIENT &&
+            message.msg_type == message::MessageType::CONTROL_RESP &&
+            control.deadline && message.seq == control.uart_seq &&
+            UartPort::Clock::now() < *control.deadline) {
+            finish_control(control, message, epoll_fd, connections, devices);
+        }
+        // UART 编解码器已检查 CRC、序列号和载荷。这里只接受 BCM 发给网关的心跳。
+        if (message.src_id != message::DeviceId::BCM_ECU ||
+            message.dst_id != message::DeviceId::GATEWAY ||
+            message.msg_type != message::MessageType::HEARTBEAT)
+            continue;
+
+        const auto now = DeviceManager::TimePoint::clock::now();
+        if (!devices.is_active(message.src_id)) {
+            log_state_change(devices.on_registered(message.src_id, now));
+        } else if (const auto change = devices.on_heartbeat(message.src_id, now)) {
+            log_state_change(*change);
+        }
     }
     if (result.invalid_lengths || result.crc_errors || result.invalid_messages || result.timeouts) {
         std::cerr << "UART decode: lengths=" << result.invalid_lengths
@@ -315,21 +403,32 @@ int main()
         return 1;
     }
 
-    // 6. 创建连接管理器
-        // 6.1 创建串口对象
     UartPort uart;
-        // 6.2 获取环境变量
-    if (const char* path = std::getenv("GATEWAY_UART_DEVICE"); path && *path) { // std::getenv("GATEWAY_UART_DEVICE")：从系统环境变量中获取串口设备路径
-        // 6.3 打开串口
-        if (const auto error = uart.open(path, epoll_fd)) {
-            std::cerr << "UART open failed for " << path << ": " << error.message() << '\n';
-        } else {
-            std::cout << "UART listening on " << path << std::endl;
+    const char* uart_path = std::getenv("GATEWAY_UART_DEVICE");
+    std::optional<UartPort::Clock::time_point> retry_at; // 下次允许打开配置路径的时间
+    std::error_code last_open_error; // 连续相同的打开错误只记录一次
+
+    // 尝试打开已配置的串口（输入：无；输出：无返回值，成功后取消重试，失败后延迟一秒）
+    const auto open_uart = [&] {
+        const auto error = uart.open(uart_path, epoll_fd);
+        if (error) {
+            if (error != last_open_error)
+                std::cerr << "UART open failed for " << uart_path << ": " << error.message()
+                          << " (retrying every 1s)" << std::endl;
+            last_open_error = error;
+            retry_at = UartPort::Clock::now() + std::chrono::seconds(1);
+            return;
         }
-    }
+        last_open_error.clear();
+        retry_at.reset();
+        std::cout << "UART listening on " << uart_path << std::endl;
+    };
+    if (uart_path && *uart_path)
+        open_uart();
 
     ConnectionManager connections;
     DeviceManager devices;
+    BcmControlRoute control;
     std::cout << "Gateway listening on 127.0.0.1:5000" << std::endl;
     // 4、接受客户端连接
     // server_fd：负责监听客户端连接
@@ -413,9 +512,15 @@ int main()
                 // 处理串口事件
                 const auto result = uart.handle_events(events[i].events, UartPort::Clock::now());
                 // 处理解码结果
-                handle_uart_messages(result.decoded);
+                handle_uart_messages(result.decoded, devices, control, epoll_fd, connections);
                 // 处理断开
                 if (result.disconnected) {
+                    if (control.deadline)
+                        finish_control(control, control_failure(control.client_seq, "BCM_UART_DISCONNECTED"),
+                                       epoll_fd, connections, devices);
+                    // UartPort 已处理串口关闭。这里只撤销 BCM 在线管理的接入身份。
+                    if (const auto change = devices.on_disconnected(message::DeviceId::BCM_ECU))
+                        log_state_change(*change);
                     std::cerr << "UART disconnected";
                     if (result.error) std::cerr << ": " << result.error.message();
                     std::cerr << '\n';
@@ -431,7 +536,7 @@ int main()
                 // recv()用于接收数据
                 const ssize_t count = recv(fd, buffer, sizeof(buffer), 0);
                 if (count > 0) { // 接收成功
-                    if (!process_data(epoll_fd, connections, devices, fd, *connection, buffer, static_cast<std::size_t>(count))) {
+                    if (!process_data(epoll_fd, connections, devices, fd, *connection, uart, control, buffer, static_cast<std::size_t>(count))) {
                         disconnect = true;
                         break;
                     }
@@ -465,11 +570,29 @@ int main()
             }
             // 清理客户端连接
             if (disconnect) {
+                if (control.owner == fd)
+                    control.owner = -1;
                 close_client(epoll_fd, connections, devices, fd);
             }
         }
-        if (timer_elapsed)
-            handle_uart_messages(uart.check_receive_timeout(UartPort::Clock::now()));
+        // 在整批事件处理完后统一检查关闭状态，覆盖串口挂断和入队时监听更新失败。
+        // 延后打开也避免本批旧事件被分派给复用相同 fd 的新串口。
+        if (uart_path && *uart_path && uart.fd() < 0) {
+            const auto now = UartPort::Clock::now();
+            if (!retry_at)
+                retry_at = now + std::chrono::seconds(1);
+            else if (timer_elapsed && now >= *retry_at)
+                open_uart();
+        }
+        if (timer_elapsed) {
+            const auto now = UartPort::Clock::now();
+            handle_uart_messages(uart.check_receive_timeout(now), devices, control, epoll_fd, connections);
+            if (control.deadline && now >= *control.deadline) {
+                uart.discard_unsent();
+                finish_control(control, control_failure(control.client_seq, "BCM_TIMEOUT"),
+                               epoll_fd, connections, devices);
+            }
+        }
     }
     uart.close();
     close(timer_fd);

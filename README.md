@@ -15,7 +15,8 @@ flowchart LR
     C -->|"TCP 心跳"| G
     G -->|"TCP STATUS"| C
     B -->|"UART 心跳、控制反馈的接收与日志"| G
-    G -.->|"计划接入控制请求转发"| B
+    G -->|"UART CONTROL_REQ"| B
+    M <-->|"TCP CONTROL_REQ / CONTROL_RESP"| G
     G -->|"日志文件"| M
 ```
 
@@ -67,9 +68,11 @@ STM32 用 Keil 打开 [bcm_firmware.uvprojx](firmware/BCM_STM32/MDK-ARM/bcm_firm
 
 - **已完成**：TCP 多连接、设备注册与心跳检测、Power 到 Cluster 的状态转发、Linux 串口收发与解帧、Qt 模拟和日志查看。
 - **BCM 单板已验收**：USART1 循环 DMA（IDLE、HT、TC）、软件 FIFO、状态机解帧、CRC-16/MODBUS、200 ms 接收超时、三色 LED 控制、CONTROL_RESP 和周期心跳均已实现。模块化重构后，项目开发者已手动完成实体板卡回归。
-- **待完成**：Gateway 的 BCM UART 设备管理、TCP 与 UART 跨链路业务路由、Qt 通过 Gateway 控制实体 BCM，以及完整系统硬件联调。
+- **BCM 控制链路**：Qt 以外部客户端身份经 TCP 发送控制，Gateway 转发至 UART 并匹配 BCM 响应。实体系统联调待验收。
 
 固件由 `uart_rx` 将接收字节写入 FIFO，`main` 取出后交给 `uart_protocol` 解析。合法请求回调 `bcm_app` 执行灯光控制并发送反馈，主循环还负责检查超时和调用心跳任务。后续固件开发和版本管理统一在 [firmware/BCM_STM32](firmware/BCM_STM32/) 进行。
+
+配置串口后，Gateway 在启动打开失败或断开时每约 1 秒重试原路径。断开会将 BCM 标记离线并结束在途控制，重新打开后由第一条合法心跳登记上线。串口保持连接时，约 3 秒无心跳降级、6 秒离线，恢复需要间隔不超过 3 秒的两次合法心跳。Qt 监控台通过 Gateway 日志显示状态变化。
 
 ## 测试与联调
 
@@ -84,4 +87,4 @@ ctest --test-dir build --output-on-failure
 ./build/uart_frame_codec_test
 ```
 
-CTest 当前注册两个 Linux PTY 测试，覆盖串口收发、半帧超时恢复和 Gateway 串口接入。其他 C++ 测试直接执行。本次固件同步后运行了 2 项 PTY 测试、7 个独立 C++ 测试和 7 个 TCP 集成脚本，均通过。UART 编解码单测核对标准 CRC 向量、四类业务帧和错误恢复。TCP 的 Python 用例位于 [tests](tests/)，覆盖注册、路由、心跳、超时和发送失败，可按各脚本接收的参数传入 `build/` 下的可执行程序。PTY 用例使用虚拟串口。单板实测范围见 [BCM 验收记录](firmware/BCM_STM32/README.md#单板验收与系统进度)。
+CTest 注册三个 Linux PTY 测试，覆盖串口收发、半帧恢复、BCM 控制和多次断线重连。其他 C++ 测试直接执行。本次固件同步后运行了 2 项 PTY 测试、7 个独立 C++ 测试和 7 个 TCP 集成脚本，均通过。UART 编解码单测核对标准 CRC 向量、四类业务帧和错误恢复。TCP 的 Python 用例位于 [tests](tests/)，覆盖注册、路由、心跳、超时和发送失败，可按各脚本接收的参数传入 `build/` 下的可执行程序。PTY 用例使用虚拟串口。单板实测范围见 [BCM 验收记录](firmware/BCM_STM32/README.md#单板验收与系统进度)。

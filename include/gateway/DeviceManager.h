@@ -1,3 +1,4 @@
+/* 该文件作用：维护已登记设备的心跳和在线状态，供 TCP 与 UART 接入共用。 */
 #pragma once
 
 #include "message/MessageTypes.h"
@@ -24,11 +25,12 @@ struct DeviceInfo {
 
 // 设备状态变化记录
 struct DeviceStateChange {
-    message::DeviceId id;
-    std::optional<DeviceState> old_state;
-    DeviceState new_state;
+    message::DeviceId id; // 发生状态变化的设备
+    std::optional<DeviceState> old_state; // 首次登记时没有旧状态
+    DeviceState new_state; // 变更后的状态
 };
 
+// 根据心跳更新设备状态，连接句柄由接入层管理。
 class DeviceManager {
 public:
     // 定义时间类型
@@ -52,6 +54,6 @@ public:
 private:
     // 保存所有设备状态记录
     std::unordered_map<message::DeviceId, DeviceInfo> devices_;
-    // 活跃设备列表(保存完成身份注册且TCP仍连接然的设备ID)
+    // 接入身份仍有效、需要继续检查心跳的设备 ID，包含 TCP 和 UART
     std::unordered_set<message::DeviceId> active_devices_;
 };

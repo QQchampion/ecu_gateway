@@ -184,6 +184,14 @@ int main()
     check(receive_bytes(master, expected.size()) == expected, "FIFO bytes without replay");
     check(!wait_events(epoll_fd, uart.fd(), 0), "drain disables EPOLLOUT");
 
+    // 模拟控制超时先撤销未写出的帧，下一轮可写事件应关闭监听，避免事件循环空转。
+    check(uart.enqueue(heartbeat(1)) == UartPort::QueueResult::queued, "queue before timeout");
+    uart.discard_unsent();
+    events = wait_events(epoll_fd, uart.fd(), 1000);
+    check((events & EPOLLOUT) && !uart.handle_events(events, start + 850ms).disconnected,
+          "handle writable after discard");
+    check(!wait_events(epoll_fd, uart.fd(), 0), "discard disables EPOLLOUT");
+
     const auto capacity = UartPort::max_queued_bytes / first.size();
     for (std::size_t i = 0; i < capacity; ++i)
         check(uart.enqueue(heartbeat(1)) == UartPort::QueueResult::queued, "within 16 KiB");

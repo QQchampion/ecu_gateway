@@ -1,5 +1,8 @@
 /* 该文件作用：构建设备、拓扑、通信、协议与灯光页面，读取现有日志并隔离演示数据。 */
 #include "Monitor.h"
+#include "message/MessageJsonCodec.h"
+#include "protocol/TcpFrameCodec.h"
+#include <QHostAddress>
 #include <sys/stat.h>
 #include "Topology.h"
 
@@ -40,7 +43,7 @@ Monitor::Monitor(){
     pages->addWidget(devicesPage());
     pages->addWidget(new Topology(devices_));
     pages->addWidget(trafficPage());
-    pages->addWidget(formPage(true));pages->addWidget(formPage(false));
+    pages->addWidget(formPage(true));pages->addWidget(controlPage());
     connect(nav,&QListWidget::currentRowChanged,pages,&QStackedWidget::setCurrentIndex);
     connect(nav,&QListWidget::currentTextChanged,title,&QLabel::setText);nav->setCurrentRow(0);
     connect(open,&QPushButton::clicked,this,[this]{
@@ -58,7 +61,42 @@ Monitor::Monitor(){
         if(demoStep_%4==0) ingest(examples.at((demoStep_/4)%examples.size()));
         demoStep_=(demoStep_+1)%(4*examples.size());
     });
-    timer->start(250);switchSource(true);
+    timer->start(250);
+    auto heartbeat=new QTimer(this);
+    heartbeat->setInterval(1000);
+    // 连接成功后先登记外部客户端，后续沿用 Gateway 的 TCP 心跳机制。
+    auto sendHeartbeat=[this]{
+        if (++seq_==0) ++seq_;
+        if (!sendControlMessage({message::DeviceId::EXTERNAL_CLIENT, message::DeviceId::GATEWAY,
+                                 message::MessageType::HEARTBEAT, seq_, message::HeartbeatPayload{}}))
+            controlSocket_.abort();
+    };
+    connect(heartbeat,&QTimer::timeout,this,sendHeartbeat);
+    connect(&controlSocket_,&QTcpSocket::connected,this,[this,heartbeat,sendHeartbeat]{
+        sendHeartbeat();
+        if (controlSocket_.state()==QAbstractSocket::ConnectedState) heartbeat->start();
+        updateControlButtons();
+    });
+    connect(&controlSocket_,&QTcpSocket::stateChanged,this,[this]{updateControlButtons();});
+    connect(&controlSocket_,&QTcpSocket::readyRead,this,&Monitor::readControlResponses);
+    connect(&controlSocket_,&QTcpSocket::errorOccurred,this,[this]{
+        controlOutput_->appendPlainText("TCP 控制连接错误 · "+controlSocket_.errorString());
+    });
+    connect(&controlSocket_,&QTcpSocket::disconnected,this,[this,heartbeat]{
+        heartbeat->stop();
+        replyTimer_.stop();
+        controlDecoder_.reset();
+        if (pendingSeq_) controlOutput_->appendPlainText("连接断开，执行结果未知");
+        pendingSeq_=0;
+        for (auto label: lightStates_) label->setText("未知");
+        updateControlButtons();
+    });
+    replyTimer_.setSingleShot(true);
+    connect(&replyTimer_,&QTimer::timeout,this,[this]{
+        controlOutput_->appendPlainText("等待 Gateway 响应超时，执行结果未知");
+        controlSocket_.abort();
+    });
+    switchSource(true);
 }
 
 // 恢复四个观测槽位（输入：无；输出：无返回值，清空上一轮状态）
@@ -80,8 +118,14 @@ void Monitor::resetDevices(){
 void Monitor::switchSource(bool demo){
     file_.close();partial_.clear();skipping_=false;demo_=demo;demoStep_=0;
     traffic_.removeRows(0,traffic_.rowCount());detail_->clear();resetDevices();
+    controlSocket_.abort();
+    pendingSeq_=0;
+    replyTimer_.stop();
+    controlDecoder_.reset();
+    for (auto label: lightStates_) label->setText("未知");
     simulate_->setEnabled(demo);controlOutput_->clear();
-    controlHint_->setText(demo?"演示模式 · 灯光请求只在本地模拟":"日志模式 · 当前 Gateway 未提供上位机灯控接口");
+    controlHint_->setText(demo?"演示模式 · 灯光请求只在本地模拟":"连接 Gateway 后可发送真实 BCM 灯光命令");
+    updateControlButtons();
     sourceLabel_->setText(demo?"●  演示数据 · 本地模拟":"只读日志");
     if(demo) ingest("Gateway listening on 127.0.0.1:5000");
 }
@@ -186,7 +230,7 @@ QWidget* Monitor::devicesPage(){
     notice_=new QLabel;
     notice_->setObjectName("accent");
     layout->addWidget(notice_);
-    auto note=new QLabel("时间取自本机读取日志的时刻。BCM 心跳仅表示收到串口消息。");
+    auto note=new QLabel("时间取自本机读取日志的时刻。设备状态来自 Gateway 的状态日志。");
     note->setObjectName("muted");
     note->setWordWrap(true);
     layout->addWidget(note);
@@ -247,4 +291,106 @@ QWidget* Monitor::formPage(bool debug){
         output->setPlainText(text);
     });
     return page;
+}
+
+// 创建设备控制页（输入：无；输出：三路独立开关、连接按钮和响应显示）
+QWidget* Monitor::controlPage(){
+    auto page=new QWidget;
+    auto layout=new QVBoxLayout(page);
+    auto controls=new QGroupBox("实体 BCM");
+    auto form=new QGridLayout(controls);
+    connectControl_=new QPushButton("连接 Gateway 控制");
+    form->addWidget(connectControl_,0,0,1,4);
+    connect(connectControl_,&QPushButton::clicked,this,[this]{
+        if (controlSocket_.state()==QAbstractSocket::UnconnectedState)
+            controlSocket_.connectToHost(QHostAddress::LocalHost,5000);
+        else
+            controlSocket_.abort();
+    });
+    const QStringList names={"近光灯","远光灯","示宽灯"};
+    for (std::size_t i=0;i<lightStates_.size();++i) {
+        const int row=static_cast<int>(i)+1;
+        form->addWidget(new QLabel(names.at(i)),row,0);
+        lightStates_[i]=new QLabel("未知");
+        form->addWidget(lightStates_[i],row,1);
+        for (int on=0;on<2;++on) {
+            auto button=new QPushButton(on?"开启":"关闭");
+            lightButtons_[2*i+on]=button;
+            form->addWidget(button,row,2+on);
+            connect(button,&QPushButton::clicked,this,[this,i,on]{requestLight(i,on!=0);});
+        }
+    }
+    layout->addWidget(controls);
+    layout->addWidget(formPage(false),1);
+    return page;
+}
+
+// 根据连接和在途请求更新按钮（输入：无；输出：无返回值，更新控制可用性）
+void Monitor::updateControlButtons(){
+    const auto state=controlSocket_.state();
+    connectControl_->setEnabled(!demo_);
+    connectControl_->setText(state==QAbstractSocket::UnconnectedState?"连接 Gateway 控制":"断开 Gateway 控制");
+    for (auto button: lightButtons_)
+        button->setEnabled(!demo_ && state==QAbstractSocket::ConnectedState && !pendingSeq_);
+}
+
+// 发送业务帧（输入：统一业务消息；输出：Qt TCP 缓冲区是否接收完整帧）
+bool Monitor::sendControlMessage(const message::Message& message){
+    auto json=message::serialize_message(message);
+    auto frame=json?encode_tcp_frame(*json):std::nullopt;
+    return frame && controlSocket_.write(reinterpret_cast<const char*>(frame->data()),frame->size())==qint64(frame->size());
+}
+
+// 请求灯光动作（输入：灯索引和期望开关；输出：无返回值，等待对应的真实结果）
+void Monitor::requestLight(std::size_t light,bool on){
+    using namespace message;
+    if (demo_ || pendingSeq_ || controlSocket_.state()!=QAbstractSocket::ConnectedState) return;
+    constexpr std::array lights{LightType::LOW_BEAM,LightType::HIGH_BEAM,LightType::POSITION};
+    if (++seq_==0) ++seq_;
+    const Message request{DeviceId::EXTERNAL_CLIENT,DeviceId::BCM_ECU,MessageType::CONTROL_REQ,seq_,
+                          ControlReqPayload{ControlCommand::SET_LIGHT,lights[light],on?LightState::ON:LightState::OFF}};
+    if (!sendControlMessage(request)) {
+        controlOutput_->appendPlainText("控制请求发送失败");
+        controlSocket_.abort();
+        return;
+    }
+    pendingSeq_=seq_;
+    pendingLight_=light;
+    pendingOn_=on;
+    replyTimer_.start(4000);
+    ingest(QString("Control TCP: src=External Client dst=BCM ECU type=CONTROL_REQ seq=%1 result=已入队 %2")
+           .arg(seq_).arg(QString::fromStdString(*serialize_message(request))));
+    controlOutput_->appendPlainText(QString("请求 %1 已发送，等待响应").arg(seq_));
+    updateControlButtons();
+}
+
+// 读取并匹配控制响应（输入：无；输出：无返回值，更新对应灯的结果和通信记录）
+void Monitor::readControlResponses(){
+    using namespace message;
+    const auto bytes=controlSocket_.readAll();
+    auto frames=controlDecoder_.feed(reinterpret_cast<const std::uint8_t*>(bytes.constData()),bytes.size());
+    if (!frames) {
+        controlOutput_->appendPlainText("Gateway 响应帧格式错误");
+        controlSocket_.abort();
+        return;
+    }
+    for (const auto& frame: *frames) {
+        auto response=deserialize_message(frame);
+        if (!response || !pendingSeq_ || response->seq!=pendingSeq_ ||
+            response->dst_id!=DeviceId::EXTERNAL_CLIENT || response->msg_type!=MessageType::CONTROL_RESP ||
+            (response->src_id!=DeviceId::BCM_ECU && response->src_id!=DeviceId::GATEWAY)) continue;
+        const auto& result=std::get<ControlRespPayload>(response->payload);
+        const bool bcm=response->src_id==DeviceId::BCM_ECU;
+        const bool success=bcm && result.result==ControlResult::SUCCESS;
+        const auto text=QString("%1 · %2 · 错误码 %3 %4")
+            .arg(bcm?"BCM":"Gateway").arg(success?"成功":"失败")
+            .arg(static_cast<unsigned>(result.error_code)).arg(QString::fromStdString(result.message));
+        lightStates_[pendingLight_]->setText(success?(pendingOn_?"开":"关"):"未知");
+        controlOutput_->appendPlainText(QString("请求 %1 · %2").arg(pendingSeq_).arg(text));
+        ingest(QString("Control TCP: src=%1 dst=External Client type=CONTROL_RESP seq=%2 result=%3")
+               .arg(bcm?"BCM ECU":"Gateway").arg(pendingSeq_).arg(text));
+        pendingSeq_=0;
+        replyTimer_.stop();
+        updateControlButtons();
+    }
 }

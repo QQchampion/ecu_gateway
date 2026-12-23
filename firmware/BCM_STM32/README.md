@@ -36,7 +36,7 @@ BCM 是系统的车身控制节点。当前固件通过 USART1 向 Gateway 发�
 3. CRC 正确且请求符合以下条件时，解析器同步调用 `BCM_HandleControlRequest` 执行控制。仅接受 `SRC=05`、`DST=02`、`TYPE=02`、`LEN=10` 且 `SEQ` 非零的 CONTROL_REQ。Payload 是命令、灯型和状态各一字节。命令 `01` 为 SET_LIGHT，灯型 `01/02/03` 依次为近光、远光、示宽，状态 `00/01` 为关和开。
 4. 执行后用 `HAL_UART_Transmit` 阻塞发送 17 字节 CONTROL_RESP，交换源和目标并复用原序号。返回码为 0（成功）、1001（参数错误）、1002（不支持的命令）或 1003（不支持的灯型），反馈文本为空。主循环每 1000 ms 也尝试阻塞发送一条 BCM → Gateway 的空 Payload 心跳，发送成功后递增序号并跳过 0。
 
-帧字段与 [Gateway UART 字段速查表](../../docs/10.%20UART二进制字段速查表.md) 对应。Linux 主程序当前可以解码并记录 BCM 报文，完整的 TCP 到 UART 控制路由仍待接入。
+帧字段与 [Gateway UART 字段速查表](../../docs/10.%20UART二进制字段速查表.md) 对应。Linux Gateway 解码 BCM 报文，并用合法心跳更新 BCM 在线状态。Gateway 可将外部客户端控制请求经 UART 转发给 BCM，并将执行响应回送到客户端。
 
 ## 编译、烧录和联调
 
@@ -55,7 +55,7 @@ SEQ=1 的心跳参考     AA 55 00 07 02 04 04 00 00 00 01 52 59
 
 模块化重构完成后，项目开发者在实体板卡上手动回归，确认三色 LED 开关、正常及错误 CRC 处理、200 ms 接收超时、CONTROL_RESP 响应和周期心跳均正常。
 
-Gateway 的 BCM UART 设备管理、TCP 与 UART 跨链路业务路由、Qt 经 Gateway 控制实体 BCM 和完整系统硬件联调仍待完成。
+跨链路控制已通过 PTY 自动化验证，Qt 与实体 BCM 的完整系统联调待验收。
 
 ## 第三方组件
 
