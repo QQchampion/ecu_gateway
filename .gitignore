@@ -1,2 +1,22 @@
 /build/
 
+# Linux 测试缓存与 Qt 本地输出
+__pycache__/
+*.py[cod]
+/.pytest_cache/
+/qt_upper/build/
+/qt_upper/gateway.log
+CMakeUserPresets.json
+
+# BCM 的 Keil 构建输出、用户界面状态与文档编辑器配置
+/firmware/BCM_STM32/MDK-ARM/bcm_firmware/
+/firmware/BCM_STM32/MDK-ARM/Objects/
+/firmware/BCM_STM32/MDK-ARM/Listings/
+/firmware/BCM_STM32/MDK-ARM/*.uvguix*
+/firmware/BCM_STM32/MDK-ARM/*.bak
+/firmware/BCM_STM32/MDK-ARM/*.log
+/firmware/BCM_STM32/docs/.obsidian/
+
+# Keil 设备包生成的本地调试模板
+/firmware/BCM_STM32/MDK-ARM/DebugConfig/
+/firmware/BCM_STM32/MDK-ARM/RTE/Device/

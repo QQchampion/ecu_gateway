@@ -1,70 +1,84 @@
-# ECU 通信网关
+# ECU 通信与诊断网关
 
-基于 C++17 的 Linux ECU 通信网关练习项目。当前实现了 Gateway 与 Power ECU 模拟程序之间的一次 TCP 请求与响应，以及独立的长度前缀帧编解码模块。项目面向通信协议和网络编程的逐步实践。
+本项目用 Linux Gateway 连接动力 ECU、仪表 ECU 和 STM32 车身控制器（BCM），用于验证 ECU 消息的传输、转发和诊断观察。Power 和 Cluster 有命令行及 Qt 模拟端，BCM 在板上用三个 LED 验证串口灯光控制。
 
-## 当前功能
+## 系统架构
 
-- Gateway 在 `127.0.0.1:5000` 上运行阻塞式 TCP Server，接受一个客户端。
-- Power ECU 作为阻塞式 TCP Client，发送车速正文 `speed=60`。
-- Gateway 解析车速帧并返回 `ACK: received`；Power ECU 解析并校验 ACK，然后双方关闭连接。
-- `TcpFrameCodec` 封装帧；`TcpFrameDecoder` 增量解析字节流，处理长度前缀或正文分段到达，以及一次接收包含多帧的情况。
-- 两个独立测试程序验证编码和解码逻辑。
-
-## 目录结构
-
-```text
-apps/gateway/main.cpp             Gateway TCP Server 入口
-apps/power_ecu/main.cpp           Power ECU TCP Client 入口
-include/protocol/                 协议模块公共头文件
-src/protocol/                     帧编码与增量解码实现
-tests/                            协议测试程序
-docs/                             文档目录
-CMakeLists.txt                    构建配置
+```mermaid
+flowchart LR
+    P["Power ECU<br/>命令行或 Qt 模拟端"]
+    G["Linux Gateway"]
+    C["Cluster ECU<br/>命令行或 Qt 模拟端"]
+    B["STM32 BCM"]
+    M["Qt 监控台"]
+    P -->|"TCP 心跳、STATUS"| G
+    C -->|"TCP 心跳"| G
+    G -->|"TCP STATUS"| C
+    B -->|"UART 心跳、控制反馈的接收与日志"| G
+    G -.->|"计划接入控制请求转发"| B
+    G -->|"日志文件"| M
 ```
 
-## 技术栈与通信架构
+| 模块 | 技术和当前功能 |
+| --- | --- |
+| Linux Gateway | C++17、POSIX Socket、epoll、timerfd、nlohmann/json。处理多个 TCP 连接，校验注册身份，检查心跳和设备状态，将符合条件的 Power STATUS 转给 Cluster。UART 端口提供非阻塞收发和增量解帧，主程序记录接收结果 |
+| Power 和 Cluster | 动力端发送周期心跳和状态，仪表端发送周期心跳并接收状态 |
+| BCM | C、STM32F103VE、STM32CubeMX、HAL、Keil MDK。USART1 使用循环 DMA 接收，固件发送周期心跳，并支持串口控制 LED |
+| Qt 上位机 | Qt 6 Widgets、Network。提供 Power 和 Cluster 模拟窗口与日志监控，协议调试可预览报文，BCM 页面支持本地演示 |
 
-项目使用 Ubuntu 24.04 / Linux、C++17、POSIX Socket API、CMake 和 Ninja，不依赖第三方库。`protocol` 是静态库，供 Gateway、Power ECU 和测试程序链接。
+TCP 使用 4 字节大端长度前缀，长度只统计 JSON 正文，正文上限 4096 字节。UART 使用 `AA 55` 同步、2 字节大端业务长度和高字节先发的 CRC-16/MODBUS，可处理分段和连续帧。PCB 或串口接线调试时，可查 [UART 字段速查表](docs/10.%20UART二进制字段速查表.md)。
 
-Power ECU 将正文编码为传输帧，通过 TCP 发送给 Gateway；Gateway 用每次 `recv()` 的原始字节增量解码，收到 `speed=60` 后编码并发送 ACK。Power ECU 同样增量解码 ACK。当前使用单个阻塞式连接，完成一次请求与响应后退出。
-
-## 长度前缀协议
-
-帧格式为 `[4 字节正文长度（大端）][正文原始字节]`。长度仅计算正文，最大正文长度为 4096 字节。`speed=60` 的正文为 8 字节，示意如下（空格仅用于阅读，网络传输中没有分隔空格）：
+## 仓库结构
 
 ```text
-00 00 00 08 speed=60
+apps/                     Gateway、Power ECU、Cluster ECU 入口
+include/                  网关和协议公共头文件
+src/                      设备管理、通信及消息编解码
+tests/                    Linux 单元和集成测试
+docs/                     系统与通信协议文档
+qt_upper/                 Qt 监控和模拟端，独立构建
+firmware/BCM_STM32/       STM32 固件、Keil 工程、CubeMX 配置及板端说明
+CMakeLists.txt            Linux 构建配置
 ```
 
-`TcpFrameCodec` 负责生成完整帧，超长正文返回失败。`TcpFrameDecoder` 缓存不完整数据，提取一条或多条完整正文；长度字段超过上限时返回协议错误并清空缓存。消息边界由长度字段决定，不依赖换行符。
+## 构建和运行
 
-## 编译与测试
-
-在项目根目录运行（需要已安装 CMake、Ninja 和 C++17 编译器）：
+在 Ubuntu 24.04 或具备相应依赖的 Linux 环境中构建。以下命令从仓库根目录运行。
 
 ```bash
+sudo apt install build-essential cmake ninja-build nlohmann-json3-dev python3
 cmake -S . -B build -G Ninja
 cmake --build build
-./build/tcp_frame_codec_test
-./build/tcp_frame_decoder_test
-```
-
-## 运行
-
-先在终端一启动 Gateway：
-
-```bash
 ./build/gateway
 ```
 
-再在终端二启动 Power ECU：
+Gateway 监听 `127.0.0.1:5000`。在两个独立终端先运行 `./build/cluster_ecu`，再运行 `./build/power_ecu`，观察设备注册、心跳和 STATUS 转发。模拟端需能访问同一回环地址。需要接入串口时，停止当前 Gateway 并指定 Linux 可打开的串口设备，例如：
 
 ```bash
-./build/power_ecu
+GATEWAY_UART_DEVICE=/dev/ttyUSB0 ./build/gateway
 ```
 
-预期 Gateway 输出 `Received: speed=60`，Power ECU 输出 `Connected to Gateway` 和 `ACK: received`。两个程序在本次通信结束后退出，再次运行需要先重新启动 Gateway。由于绑定回环地址 `127.0.0.1`，两端需在同一主机上运行。
+Qt 程序单独构建，启动、日志跟读和测试方法见 [Qt 上位机说明](qt_upper/README.md)。
 
-## 开发进度
+STM32 用 Keil 打开 [bcm_firmware.uvprojx](firmware/BCM_STM32/MDK-ARM/bcm_firmware.uvprojx)，编译 `bcm_firmware` 目标，再通过 ST-Link 以 SWD 烧录。工具链、引脚和控制测试步骤见 [BCM 子工程说明](firmware/BCM_STM32/README.md)。
 
-已完成工程拆分、TCP 单次双向通信、4 字节大端长度前缀编解码及协议测试。后续可继续完善协议边界测试和错误场景验证，再逐步扩展业务报文；JSON、UART、多设备并发和自动重连目前尚未实现。
+## 项目进度
+
+- **已实现**：TCP 多连接、注册与心跳检测、Power 到 Cluster 的状态转发、UART 编解码与 Linux 串口接入、BCM 心跳与 LED 控制反馈、Qt 模拟和日志查看。
+- **正在开发**：BCM 串口联调和异常恢复。板端已有 200 ms 空闲复位，候选最长等待和缓存重扫仍待完善。
+- **尚未实现**：Gateway 的 BCM 心跳注册与状态管理、外部客户端到 BCM 的控制路由及反馈回传、Qt 真机控制通路。
+
+## 测试与联调
+
+```bash
+ctest --test-dir build --output-on-failure
+./build/tcp_frame_codec_test
+./build/tcp_frame_decoder_test
+./build/message_json_codec_test
+./build/connection_manager_test
+./build/device_manager_test
+./build/tcp_sender_test
+./build/uart_frame_codec_test
+```
+
+CTest 当前注册两个 Linux PTY 测试，覆盖串口收发、半帧超时恢复和 Gateway 串口接入。其他 C++ 测试直接执行。本次迁移后运行了 2 项 PTY 测试、7 个独立 C++ 测试和 7 个 TCP 集成脚本，均通过。UART 编解码单测核对标准 CRC 向量、四类业务帧和错误恢复。TCP 的 Python 用例位于 [tests](tests/)，覆盖注册、路由、心跳、超时和发送失败，可按各脚本接收的参数传入 `build/` 下的可执行程序。PTY 用例使用虚拟串口，BCM 板端烧录及两端接线联调需单独验证。
