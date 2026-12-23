@@ -1,4 +1,7 @@
-/* USER CODE BEGIN Header */
+ï»¿/* USER CODE BEGIN Header */
+/*
+è¯¥æ–‡ä»¶ä½œç”¨ï¼šåˆå§‹åŒ–æ¿çº§å¤–è®¾ï¼Œå¯åŠ¨ UART æ¥æ”¶ï¼Œå¹¶åœ¨ä¸»å¾ªç¯ä¸­å¤„ç†å­—èŠ‚ã€è¶…æ—¶å’Œå‘¨æœŸå¿ƒè·³ã€‚
+*/
 /**
   ******************************************************************************
   * @file           : main.c
@@ -24,98 +27,18 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "uart_rx.h"
+#include "uart_protocol.h"
+#include "bcm_app.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
 
-
-// ==================== UART»º³åÇøÅäÖÃ ====================
-
-// DMA½ÓÊÕ»º³åÇø´óĞ¡
-#define UART_RX_DMA_SIZE 256
-
-// Èí¼şFIFOÊı×é´óĞ¡£¬Êµ¼ÊÈİÁ¿Îª2047×Ö½Ú
-#define UART_RX_FIFO_SIZE 2048
-
-// ==================== UARTĞ­ÒéÅäÖÃ ====================
-
-// UARTĞ­ÒéÖ¡Í·
-#define UART_FRAME_HEAD_1 0xAA
-#define UART_FRAME_HEAD_2 0x55
-
-// UARTÒµÎñ¶Î×îĞ¡³¤¶È
-#define UART_MIN_BODY_LEN 7
-
-// UARTÒµÎñ¶Î×î´ó³¤¶È
-#define UART_MAX_BODY_LEN 1024
-
-// UARTÍêÕûºòÑ¡Ö¡×î´ó³¤¶È
-#define UART_MAX_FRAME_LEN (UART_MAX_BODY_LEN + 6)
-
-// UART½ÓÊÕ¿ÕÏĞ³¬Ê±Ê±¼ä£¨ms£©
-#define UART_IDLE_TIMEOUT_MS 200
-
-// UARTºòÑ¡Ö¡×î³¤µÈ´ıÊ±¼ä£¨ms£©
-#define UART_FRAME_TIMEOUT_MS 500
-
-// ĞÄÌø·¢ËÍÖÜÆÚ£¬µ¥Î»ms
-#define BCM_HEARTBEAT_INTERVAL_MS 1000
-
-// ==================== Ã¶¾ÙÀàĞÍ¶¨Òå ====================
-
-// UART±¨ÎÄ½âÎö×´Ì¬
-typedef enum
-{
-    WAIT_AA = 0,  // µÈ´ıµÚÒ»¸öÖ¡Í·×Ö½Ú
-    WAIT_55,      // µÈ´ıµÚ¶ş¸öÖ¡Í·×Ö½Ú
-    READ_LEN_H,   // ¶ÁÈ¡³¤¶È¸ß×Ö½Ú
-    READ_LEN_L,   // ¶ÁÈ¡³¤¶ÈµÍ×Ö½Ú
-    READ_BODY,    // ¶ÁÈ¡ÒµÎñÊı¾İ
-    READ_CRC_H,   // ¶ÁÈ¡CRC¸ß×Ö½Ú
-    READ_CRC_L    // ¶ÁÈ¡CRCµÍ×Ö½Ú
-} UartParserState;
-
-// ==================== ½á¹¹ÌåÀàĞÍ¶¨Òå ====================
-
-// UART½ÓÊÕFIFOÊı¾İ½á¹¹
-typedef struct
-{
-    uint8_t buffer[UART_RX_FIFO_SIZE]; // Êı¾İ´æ´¢Êı×é
-    volatile uint16_t head;           // ÏÂÒ»´ÎĞ´ÈëÎ»ÖÃ
-    volatile uint16_t tail;           // ÏÂÒ»´Î¶ÁÈ¡Î»ÖÃ
-    volatile uint32_t overflow_count; // ¶ªÆú×Ö½Ú¼ÆÊı
-} UartRxFifo;
-
-// UART±¨ÎÄ½âÎöÆ÷Êı¾İ½á¹¹
-typedef struct
-{
-    UartParserState state;             // µ±Ç°½âÎö×´Ì¬
-    uint8_t frame[UART_MAX_FRAME_LEN]; // ºòÑ¡±¨ÎÄ»º³åÇø
-    uint16_t frame_len;                // µ±Ç°ÒÑ»º´æ×Ö½ÚÊı
-    uint16_t body_len;                 // ÒµÎñ¶Î³¤¶È
-    uint16_t expected_len;             // Ô¤ÆÚÍêÕûÖ¡³¤¶È
-    uint32_t start_tick;               // ºòÑ¡Ö¡¿ªÊ¼Ê±¼ä
-    uint32_t last_rx_tick;             // ×î½üÒ»´Î½ÓÊÕÊı¾İÊ±¼ä
-} UartParser;
-
-// BCMµÆ¹â¿ØÖÆÇëÇó
-typedef struct
-{
-    uint8_t src_id;   // Ô´Éè±¸ID
-    uint8_t dst_id;   // Ä¿±êÉè±¸ID
-    uint32_t seq;     // ÏûÏ¢ĞòÁĞºÅ
-    uint8_t command;  // ¿ØÖÆÃüÁî
-    uint8_t light;    // µÆ¹âÀàĞÍ
-    uint8_t state;    // µÆ¹â×´Ì¬
-} BcmControlRequest;
-
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
-
 
 /* USER CODE END PD */
 
@@ -128,117 +51,12 @@ typedef struct
 
 /* USER CODE BEGIN PV */
 
-// ==================== DMA½ÓÊÕ±äÁ¿ ====================
-
-// DMAÑ­»·½ÓÊÕ»º³åÇø
-uint8_t uart_rx_dma_buffer[UART_RX_DMA_SIZE];
-
-// ÉÏÒ»´ÎÒÑ´¦Àíµ½µÄDMA»º³åÇøÎ»ÖÃ
-static uint16_t uart_rx_old_pos = 0;
-
-// ==================== ½ÓÊÕÊÂ¼şµ÷ÊÔ±äÁ¿ ====================
-
-// ½ÓÊÕÊÂ¼ş»Øµ÷´ÎÊı
-volatile uint32_t uart_rx_event_count = 0;
-
-// ×î½üÒ»´Î½ÓÊÕÊÂ¼ş¶ÔÓ¦µÄ»º³åÇøÎ»ÖÃ
-volatile uint16_t uart_rx_event_pos = 0;
-
-// ×î½üÒ»´Î½ÓÊÕÊÂ¼şµÄÀàĞÍ
-volatile HAL_UART_RxEventTypeTypeDef uart_rx_event_type;
-
-// ==================== FIFOÊµÀı ====================
-
-// ³õÊ¼»¯UART½ÓÊÕFIFO
-static UartRxFifo uart_rx_fifo = {0};
-
-// ==================== ±¨ÎÄ½âÎöÆ÷ÊµÀı ====================
-
-// ³õÊ¼»¯UART±¨ÎÄ½âÎöÆ÷
-static UartParser uart_parser = {0};
-
-// ÍêÕûºòÑ¡Ö¡½ÓÊÕ´ÎÊı£¨ÉĞÎ´½øĞĞCRCĞ£Ñé£©
-volatile uint32_t uart_rx_frame_count = 0;
-
-// ·Ç·¨³¤¶È´íÎó´ÎÊı
-volatile uint32_t uart_rx_invalid_lengths = 0;
-
-// ×î½üÒ»´ÎÍêÕûºòÑ¡Ö¡µÄ³¤¶È
-volatile uint16_t uart_rx_last_frame_len = 0;
-
-// ==================== CRC16/MODBUS Ğ£Ñé ====================
-
-// CRCĞ£Ñé³É¹¦´ÎÊı
-volatile uint32_t uart_rx_valid_frames = 0;
-
-// CRCĞ£ÑéÊ§°Ü´ÎÊı
-volatile uint32_t uart_rx_crc_errors = 0;
-
-// ×î½üÒ»´Î¼ÆËãµÃµ½µÄCRC
-volatile uint16_t uart_rx_calculated_crc = 0;
-
-// ×î½üÒ»´Î±¨ÎÄĞ¯´øµÄCRC
-volatile uint16_t uart_rx_received_crc = 0;
-
-// ½ÓÊÕ³¬Ê±´ÎÊı
-volatile uint32_t uart_rx_timeouts = 0;
-
-
 /* USER CODE END PV */
 
 /* USER CODE BEGIN PFP */
 
+// é…ç½®ç³»ç»ŸåŠæ€»çº¿æ—¶é’Ÿï¼ˆè¾“å…¥ï¼šæ— ï¼›è¾“å‡ºï¼šæ— è¿”å›å€¼ï¼Œé…ç½®å¤±è´¥è¿›å…¥é”™è¯¯å¤„ç†ï¼‰
 void SystemClock_Config(void);
-
-// ´ÓFIFO¶ÁÈ¡Ò»¸ö×Ö½Ú£¨ÊäÈë£ºÊä³ö±äÁ¿µØÖ·£»Êä³ö£º¶ÁÈ¡½á¹û£©
-static uint8_t UART_FIFO_Pop(uint8_t *data);
-
-// ÏòFIFOĞ´ÈëÒ»¸ö×Ö½Ú£¨ÊäÈë£º´ıĞ´Èë×Ö½Ú£»Êä³ö£ºĞ´Èë½á¹û£©
-static uint8_t UART_FIFO_Push(uint8_t data);
-
-// ¸´Î»UART½âÎöÆ÷£¨ÊäÈë£ºÎŞ£»Êä³ö£ºÎŞ£©
-static void UART_Parser_Reset(void);
-
-// Ïò½âÎöÆ÷ÊäÈëÒ»¸ö×Ö½Ú£¨ÊäÈë£º½ÓÊÕµ½µÄ×Ö½Ú£»Êä³ö£ºÎŞ£©
-static void UART_Parser_Feed(uint8_t data);
-
-// ¼ÆËãCRC16/MODBUS£¨ÊäÈë£ºÊı¾İµØÖ·¡¢Êı¾İ³¤¶È£»Êä³ö£ºCRCĞ£ÑéÖµ£©
-static uint16_t UART_CRC16(const uint8_t *data, uint16_t len);
-
-// Ğ£Ñéµ±Ç°ºòÑ¡Ö¡£¨ÊäÈë£ºÎŞ£»Êä³ö£º1³É¹¦£¬0Ê§°Ü£©
-static uint8_t UART_Parser_CheckCRC(void);
-
-// ¼ì²é½ÓÊÕ³¬Ê±£¨ÊäÈë£ºÎŞ£»Êä³ö£ºÎŞ£©
-static void UART_Parser_CheckTimeout(void);
-
-// ==================== ÒµÎñ´¦Àí ====================
-
-// ½âÂëBCM¿ØÖÆÇëÇó£¨ÊäÈë£ºÇëÇó½á¹¹ÌåµØÖ·£»Êä³ö£º1³É¹¦£¬0Ê§°Ü£©
-static uint8_t BCM_DecodeControlRequest(BcmControlRequest *request);
-
-// Ö´ĞĞµÆ¹â¿ØÖÆ£¨ÊäÈë£º¿ØÖÆÇëÇóµØÖ·£»Êä³ö£º1³É¹¦£¬0Ê§°Ü£©
-static uint16_t BCM_SetLight(const BcmControlRequest *request);
-
-// ·¢ËÍ¿ØÖÆÏìÓ¦£¨ÊäÈë£ºÔ­Ê¼ÇëÇóµØÖ·¡¢´íÎóÂë£»Êä³ö£º·¢ËÍ½á¹û£©
-static HAL_StatusTypeDef BCM_SendControlResponse(
-    const BcmControlRequest *request,
-    uint16_t error_code);
-		
-		
-// === ĞÄÌø´¦Àí ===
-		
-// BCMĞÄÌøÏûÏ¢ĞòÁĞºÅ
-static uint32_t bcm_heartbeat_seq = 1;
-
-// ÉÏÒ»´ÎĞÄÌø·¢ËÍÊ±¼ä
-static uint32_t bcm_last_heartbeat_tick = 0;
-
-// ·¢ËÍBCMĞÄÌø£¨ÊäÈë£ºÎŞ£»Êä³ö£º·¢ËÍ½á¹û£©
-static HAL_StatusTypeDef BCM_SendHeartbeat(void);
-		
-// ¼ì²é²¢Ö´ĞĞÖÜÆÚĞÄÌø£¨ÊäÈë£ºÎŞ£»Êä³ö£ºÎŞ£©
-static void BCM_HeartbeatTask(void);
-		
 
 /* USER CODE END PFP */
 
@@ -250,6 +68,7 @@ static void BCM_HeartbeatTask(void);
   * @brief  The application entry point.
   * @retval int
   */
+// å¯åŠ¨ BCM å¹¶è¿è¡Œä¸»å¾ªç¯ï¼ˆè¾“å…¥ï¼šæ— ï¼›è¾“å‡ºï¼šæ­£å¸¸è¿è¡Œæ—¶ä¸è¿”å›ï¼‰
 int main(void)
 {
 
@@ -277,16 +96,12 @@ int main(void)
   MX_GPIO_Init();
   MX_DMA_Init();
   MX_USART1_UART_Init();
-	
-  /* USER CODE BEGIN 2 */ 
-	
-	// Æô¶¯Ö§³ÖIDLEÊÂ¼şÍ¨ÖªµÄDMA½ÓÊÕ
-	if (HAL_UARTEx_ReceiveToIdle_DMA(&huart1, uart_rx_dma_buffer,
-																	 UART_RX_DMA_SIZE) != HAL_OK)
-	{
-			Error_Handler();
-	}
 
+  /* USER CODE BEGIN 2 */
+  if (UART_RX_Start() != HAL_OK)
+  {
+    Error_Handler();
+  }
   /* USER CODE END 2 */
 
   /* Infinite loop */
@@ -294,26 +109,17 @@ int main(void)
   while (1)
   {
     /* USER CODE END WHILE */
-		
+
     /* USER CODE BEGIN 3 */
-		
-		// ±£´æ´ÓFIFO¶ÁÈ¡µÄ×Ö½Ú
-		uint8_t rx_byte;
+    uint8_t rx_byte;
+    while (UART_FIFO_Pop(&rx_byte) == 1)
+    {
+      UART_Parser_Feed(rx_byte, BCM_HandleControlRequest);
+    }
 
-		// ³ÖĞø¶ÁÈ¡FIFOÖĞµÄ´ı´¦ÀíÊı¾İ
-		while (UART_FIFO_Pop(&rx_byte) == 1)
-		{
-				// ½«½ÓÊÕµ½µÄ×Ö½Ú½»¸øĞ­Òé½âÎöÆ÷
-				UART_Parser_Feed(rx_byte);
-		}
-
-		// FIFOÖĞµÄÊı¾İ´¦ÀíÍê±Ïºó£¬¼ì²é½ÓÊÕ³¬Ê±
-		UART_Parser_CheckTimeout();
-		
-		// Ö´ĞĞÖÜÆÚĞÄÌøÈÎÎñ
-		BCM_HeartbeatTask();
-				
-	}
+    UART_Parser_CheckTimeout();
+    BCM_HeartbeatTask();
+  }
   /* USER CODE END 3 */
 }
 
@@ -321,6 +127,7 @@ int main(void)
   * @brief System Clock Configuration
   * @retval None
   */
+// é…ç½®ç³»ç»ŸåŠæ€»çº¿æ—¶é’Ÿï¼ˆè¾“å…¥ï¼šæ— ï¼›è¾“å‡ºï¼šæ— è¿”å›å€¼ï¼Œé…ç½®å¤±è´¥è¿›å…¥é”™è¯¯å¤„ç†ï¼‰
 void SystemClock_Config(void)
 {
   RCC_OscInitTypeDef RCC_OscInitStruct = {0};
@@ -358,589 +165,13 @@ void SystemClock_Config(void)
 
 /* USER CODE BEGIN 4 */
 
-// ¼ì²é²¢Ö´ĞĞÖÜÆÚĞÄÌø£¨ÊäÈë£ºÎŞ£»Êä³ö£ºÎŞ£©
-static void BCM_HeartbeatTask(void)
-{
-    // »ñÈ¡µ±Ç°ÏµÍ³Ê±¼ä
-    uint32_t now = HAL_GetTick();
-
-    // ÅĞ¶ÏÊÇ·ñ´ïµ½ĞÄÌø·¢ËÍÖÜÆÚ
-    if ((uint32_t)(now - bcm_last_heartbeat_tick)
-        >= BCM_HEARTBEAT_INTERVAL_MS)
-    {
-        // ¸üĞÂĞÄÌø·¢ËÍÊ±¼ä
-        bcm_last_heartbeat_tick = now;
-
-        // ·¢ËÍĞÄÌø±¨ÎÄ
-        BCM_SendHeartbeat();
-    }
-}
-
-// ·¢ËÍBCMĞÄÌø£¨ÊäÈë£ºÎŞ£»Êä³ö£º·¢ËÍ½á¹û£©
-static HAL_StatusTypeDef BCM_SendHeartbeat(void)
-{
-    // ĞÄÌø±¨ÎÄ»º³åÇø
-    uint8_t frame[13];
-
-    // ÌîĞ´Ö¡Í·
-    frame[0] = 0xAA;
-    frame[1] = 0x55;
-
-    // ÌîĞ´ÒµÎñ¶Î³¤¶È
-    frame[2] = 0x00;
-    frame[3] = 0x07;
-
-    // ÌîĞ´Ô´Éè±¸¡¢Ä¿±êÉè±¸ºÍÏûÏ¢ÀàĞÍ
-    frame[4] = 0x02;
-    frame[5] = 0x04;
-    frame[6] = 0x04;
-
-    // °´´ó¶ËĞòÌîĞ´ĞÄÌøĞòÁĞºÅ
-    frame[7]  = (uint8_t)(bcm_heartbeat_seq >> 24);
-    frame[8]  = (uint8_t)(bcm_heartbeat_seq >> 16);
-    frame[9]  = (uint8_t)(bcm_heartbeat_seq >> 8);
-    frame[10] = (uint8_t)bcm_heartbeat_seq;
-
-    // ¼ÆËãCRC£¬¸²¸ÇLENºÍÒµÎñ¶Î
-    uint16_t crc = UART_CRC16(&frame[2], 9);
-
-    // °´´ó¶ËĞòÌîĞ´CRC
-    frame[11] = (uint8_t)(crc >> 8);
-    frame[12] = (uint8_t)crc;
-
-    // ·¢ËÍĞÄÌø±¨ÎÄ
-    HAL_StatusTypeDef result =
-        HAL_UART_Transmit(&huart1, frame, sizeof(frame), 100);
-
-    // ·¢ËÍ³É¹¦ºóµİÔöĞòÁĞºÅ
-    if (result == HAL_OK)
-    {
-        bcm_heartbeat_seq++;
-
-        // ĞòÁĞºÅ»ØÈÆÊ±Ìø¹ıÎŞĞ§Öµ0
-        if (bcm_heartbeat_seq == 0)
-        {
-            bcm_heartbeat_seq = 1;
-        }
-    }
-
-    return result;
-}
-
-// Ö´ĞĞµÆ¹â¿ØÖÆ£¨ÊäÈë£º¿ØÖÆÇëÇóµØÖ·£»Êä³ö£ºÒµÎñ´íÎóÂë£©
-static uint16_t BCM_SetLight(const BcmControlRequest *request)
-{
-    // ¼ì²é¿ØÖÆÃüÁî
-    if (request->command != 0x01)
-    {
-        return 1002;
-    }
-
-    // ¼ì²éµÆ¹â×´Ì¬
-    if (request->state > 1)
-    {
-        return 1001;
-    }
-
-    // ±£´æ´ı¿ØÖÆµÄGPIOÒı½Å
-    uint16_t pin;
-
-    // ¸ù¾İµÆ¹âÀàĞÍÑ¡ÔñLED
-    switch (request->light)
-    {
-        case 0x01:
-            pin = LED_RED_Pin;
-            break;
-
-        case 0x02:
-            pin = LED_GREEN_Pin;
-            break;
-
-        case 0x03:
-            pin = LED_BLUE_Pin;
-            break;
-
-        default:
-            return 1003;
-    }
-
-    // Ö´ĞĞµÆ¹â¿ØÖÆ£¬µÍµçÆ½µãÁÁ
-    HAL_GPIO_WritePin(GPIOB, pin,
-        request->state == 1 ? GPIO_PIN_RESET : GPIO_PIN_SET);
-
-    // ·µ»ØÖ´ĞĞ³É¹¦
-    return 0;
-}
-
-// ½âÂëBCM¿ØÖÆÇëÇó£¨ÊäÈë£ºÇëÇó½á¹¹ÌåµØÖ·£»Êä³ö£º1³É¹¦£¬0Ê§°Ü£©
-static uint8_t BCM_DecodeControlRequest(BcmControlRequest *request)
-{
-    // ¿ØÖÆÇëÇóµÄÒµÎñ¶Î³¤¶È¹Ì¶¨Îª10×Ö½Ú
-    if (uart_parser.body_len != 10)
-    {
-        return 0;
-    }
-
-    // »ñÈ¡µ±Ç°±¨ÎÄµØÖ·
-    const uint8_t *frame = uart_parser.frame;
-
-    // ¼ì²éÔ´Éè±¸¡¢Ä¿±êÉè±¸ºÍÏûÏ¢ÀàĞÍ
-    if (frame[4] != 0x05 ||
-        frame[5] != 0x02 ||
-        frame[6] != 0x02)
-    {
-        return 0;
-    }
-
-    // ÌáÈ¡Éè±¸ID
-    request->src_id = frame[4];
-    request->dst_id = frame[5];
-
-    // °´´ó¶ËĞòÌáÈ¡32Î»ĞòÁĞºÅ
-    request->seq =
-        ((uint32_t)frame[7] << 24) |
-        ((uint32_t)frame[8] << 16) |
-        ((uint32_t)frame[9] << 8) |
-        frame[10];
-
-    // ÌáÈ¡¿ØÖÆÇëÇóÔØºÉ
-    request->command = frame[11];
-    request->light = frame[12];
-    request->state = frame[13];
-
-    // ¼ì²éĞòÁĞºÅÊÇ·ñºÏ·¨
-    if (request->seq == 0)
-    {
-        return 0;
-    }
-
-    return 1;
-}
-
-
-
-// ·¢ËÍ¿ØÖÆÏìÓ¦£¨ÊäÈë£ºÔ­Ê¼ÇëÇóµØÖ·¡¢´íÎóÂë£»Êä³ö£º·¢ËÍ½á¹û£©
-static HAL_StatusTypeDef BCM_SendControlResponse(
-    const BcmControlRequest *request,
-    uint16_t error_code)
-{
-    // ÏìÓ¦±¨ÎÄ»º³åÇø
-    uint8_t frame[17];
-
-    // ÌîĞ´Ö¡Í·
-    frame[0] = 0xAA;
-    frame[1] = 0x55;
-
-    // ÌîĞ´LEN£¬ÒµÎñ¶Î¹Ì¶¨Îª11×Ö½Ú
-    frame[2] = 0x00;
-    frame[3] = 0x0B;
-
-    // ÏìÓ¦±¨ÎÄ½»»»Ô´Éè±¸ºÍÄ¿±êÉè±¸
-    frame[4] = request->dst_id;
-    frame[5] = request->src_id;
-
-    // ÏûÏ¢ÀàĞÍÎªCONTROL_RESP
-    frame[6] = 0x03;
-
-    // ¸´ÓÃÔ­Ê¼ÇëÇóµÄSEQ£¬°´´ó¶ËĞòĞ´Èë
-    frame[7]  = (uint8_t)(request->seq >> 24);
-    frame[8]  = (uint8_t)(request->seq >> 16);
-    frame[9]  = (uint8_t)(request->seq >> 8);
-    frame[10] = (uint8_t)request->seq;
-
-    // ÌîĞ´Ö´ĞĞ½á¹û
-    frame[11] = error_code == 0 ? 0x00 : 0x01;
-
-    // °´´ó¶ËĞòÌîĞ´´íÎóÂë
-    frame[12] = (uint8_t)(error_code >> 8);
-    frame[13] = (uint8_t)error_code;
-
-    // ÔİÊ±²»Ğ¯´øÌáÊ¾ĞÅÏ¢
-    frame[14] = 0x00;
-
-    // ¼ÆËãLEN×Ö¶Î¼°ÒµÎñ¶ÎµÄCRC
-    uint16_t crc = UART_CRC16(&frame[2], 13);
-
-    // °´´ó¶ËĞòÌîĞ´CRC
-    frame[15] = (uint8_t)(crc >> 8);
-    frame[16] = (uint8_t)crc;
-
-    // Í¨¹ıUSART1·¢ËÍÍêÕûÏìÓ¦±¨ÎÄ
-    return HAL_UART_Transmit(&huart1, frame, sizeof(frame), 100);
-}
-
-
-// ¸´Î»UART½âÎöÆ÷£¨ÊäÈë£ºÎŞ£»Êä³ö£ºÎŞ£©
-static void UART_Parser_Reset(void)
-{
-    // »Ö¸´µ½µÈ´ıÖ¡Í·×´Ì¬
-    uart_parser.state = WAIT_AA;
-
-    // Çå³ıµ±Ç°±¨ÎÄµÄ³¤¶ÈĞÅÏ¢
-    uart_parser.frame_len = 0;
-    uart_parser.body_len = 0;
-    uart_parser.expected_len = 0;
-
-    // Çå³ıµ±Ç°±¨ÎÄµÄÊ±¼äĞÅÏ¢
-    uart_parser.start_tick = 0;
-    uart_parser.last_rx_tick = 0;
-}
-
-
-// ¼ì²é±¨ÎÄ½ÓÊÕ³¬Ê±£¨ÊäÈë£ºÎŞ£»Êä³ö£ºÎŞ£©
-static void UART_Parser_CheckTimeout(void)
-{
-    // µ±Ç°Ã»ÓĞÕıÔÚ½ÓÊÕµÄ±¨ÎÄ
-    if (uart_parser.state == WAIT_AA)
-    {
-        return;
-    }
-
-    // ÅĞ¶Ï½ÓÊÕ¼ä¸ôÊÇ·ñ´ïµ½200ms
-    if ((uint32_t)(HAL_GetTick() - uart_parser.last_rx_tick)
-        >= UART_IDLE_TIMEOUT_MS)
-    {
-        // ¼ÇÂ¼³¬Ê±´ÎÊı
-        uart_rx_timeouts++;
-
-        // ·ÅÆúµ±Ç°±¨ÎÄ£¬ÖØĞÂµÈ´ıÖ¡Í·
-        UART_Parser_Reset();
-    }
-}
-
-// Ïò½âÎöÆ÷ÊäÈëÒ»¸ö×Ö½Ú£¨ÊäÈë£º½ÓÊÕµ½µÄ×Ö½Ú£»Êä³ö£ºÎŞ£©
-static void UART_Parser_Feed(uint8_t data)
-{
-    // ¸ù¾İµ±Ç°×´Ì¬´¦Àí½ÓÊÕµ½µÄ×Ö½Ú
-    switch (uart_parser.state)
-    {
-        case WAIT_AA:
-        {
-            // ¼ì²éµÚÒ»¸öÖ¡Í·×Ö½Ú
-            if (data == UART_FRAME_HEAD_1)
-            {
-                uart_parser.frame[0] = data;
-                uart_parser.frame_len = 1;
-
-                // ¼ÇÂ¼ºòÑ¡Ö¡¿ªÊ¼Ê±¼ä
-                uart_parser.start_tick = HAL_GetTick();
-                uart_parser.last_rx_tick = uart_parser.start_tick;
-
-                // µÈ´ıµÚ¶ş¸öÖ¡Í·×Ö½Ú
-                uart_parser.state = WAIT_55;
-            }
-            break;
-        }
-
-        case WAIT_55:
-        {
-            // ³É¹¦Ê¶±ğÍêÕûÖ¡Í·
-            if (data == UART_FRAME_HEAD_2)
-            {
-                uart_parser.frame[1] = data;
-                uart_parser.frame_len = 2;
-                uart_parser.last_rx_tick = HAL_GetTick();
-
-                // ½øÈë³¤¶È½âÎö½×¶Î
-                uart_parser.state = READ_LEN_H;
-            }
-            // µ±Ç°×Ö½Ú¿ÉÄÜÊÇĞÂµÄÖ¡Í·Æğµã
-            else if (data == UART_FRAME_HEAD_1)
-            {
-                uart_parser.frame[0] = data;
-                uart_parser.frame_len = 1;
-
-                // ÖØĞÂ¼ÇÂ¼ºòÑ¡Ö¡Ê±¼ä
-                uart_parser.start_tick = HAL_GetTick();
-                uart_parser.last_rx_tick = uart_parser.start_tick;
-            }
-            // Ö¡Í·Æ¥ÅäÊ§°Ü
-            else
-            {
-                UART_Parser_Reset();
-            }
-            break;
-        }
-				
-				case READ_LEN_H:
-				{
-						// ±£´æ³¤¶È¸ß×Ö½Ú
-						uart_parser.frame[uart_parser.frame_len++] = data;
-
-						// ½«¸ß×Ö½ÚÒÆ¶¯ÖÁ16Î»³¤¶È±äÁ¿µÄ¸ß8Î»
-						uart_parser.body_len = (uint16_t)data << 8;
-
-						uart_parser.last_rx_tick = HAL_GetTick();
-						uart_parser.state = READ_LEN_L;
-						break;
-				}
-
-				case READ_LEN_L:
-				{
-						// ±£´æ³¤¶ÈµÍ×Ö½Ú
-						uart_parser.frame[uart_parser.frame_len++] = data;
-
-						// ºÏ²¢³¤¶È¸ß×Ö½ÚºÍµÍ×Ö½Ú
-						uart_parser.body_len |= data;
-
-						// ¼ì²éÒµÎñ¶Î³¤¶ÈÊÇ·ñºÏ·¨
-						if (uart_parser.body_len < UART_MIN_BODY_LEN ||
-								uart_parser.body_len > UART_MAX_BODY_LEN)
-						{
-								uart_rx_invalid_lengths++;
-								UART_Parser_Reset();
-								break;
-						}
-
-						// ¼ÆËãÔ¤ÆÚÍêÕûÖ¡³¤¶È
-						uart_parser.expected_len = uart_parser.body_len + 6;
-
-						uart_parser.last_rx_tick = HAL_GetTick();
-						uart_parser.state = READ_BODY;
-						break;
-				}
-
-				case READ_BODY:
-				{
-						// ±£´æÒµÎñ¶ÎÊı¾İ
-						uart_parser.frame[uart_parser.frame_len++] = data;
-						uart_parser.last_rx_tick = HAL_GetTick();
-
-						// ÅĞ¶ÏÒµÎñ¶ÎÊÇ·ñ½ÓÊÕÍê³É
-						if (uart_parser.frame_len == uart_parser.body_len + 4)
-						{
-								uart_parser.state = READ_CRC_H;
-						}
-						break;
-				}
-
-				case READ_CRC_H:
-				{
-						// ±£´æCRC¸ß×Ö½Ú
-						uart_parser.frame[uart_parser.frame_len++] = data;
-
-						uart_parser.last_rx_tick = HAL_GetTick();
-						uart_parser.state = READ_CRC_L;
-						break;
-				}
-
-				case READ_CRC_L:
-				{
-						// ±£´æCRCµÍ×Ö½Ú
-						uart_parser.frame[uart_parser.frame_len++] = data;
-
-						// ¼ÇÂ¼ÍêÕûºòÑ¡Ö¡½ÓÊÕÇé¿ö
-						uart_rx_frame_count++;
-						uart_rx_last_frame_len = uart_parser.frame_len;
-
-						// ¶ÔÍêÕûºòÑ¡Ö¡½øĞĞCRCĞ£Ñé
-						if (UART_Parser_CheckCRC() == 1)
-						{
-								// CRCĞ£Ñé³É¹¦
-								uart_rx_valid_frames++;
-
-								// ±£´æ½âÂëºóµÄ¿ØÖÆÇëÇó
-								BcmControlRequest request;
-							
-								// ½âÂë³É¹¦ºó´¦Àí¿ØÖÆÇëÇó
-								if (BCM_DecodeControlRequest(&request) == 1)
-								{
-										// Ö´ĞĞµÆ¹â¿ØÖÆ²¢»ñÈ¡´íÎóÂë
-										uint16_t error_code = BCM_SetLight(&request);
-
-										// ÏòÇëÇó·¢ËÍ·½·µ»ØÖ´ĞĞ½á¹û
-										BCM_SendControlResponse(&request, error_code);
-								}
-
-						}
-						else
-						{
-								// CRCĞ£ÑéÊ§°Ü
-								uart_rx_crc_errors++;
-						}
-
-						// ÔİÊ±Ö±½Ó¸´Î»£¬ºóĞø¼ÓÈëÒì³£ÖØÉ¨»úÖÆ
-						UART_Parser_Reset();
-						break;
-				}
-
-        default:
-        {
-            // ÆäËû×´Ì¬½«ÔÚºóĞø½×¶ÎÊµÏÖ
-            UART_Parser_Reset();
-            break;
-        }
-    }
-}
-
-// ÏòFIFOĞ´ÈëÒ»¸ö×Ö½Ú£¨ÊäÈë£º´ıĞ´Èë×Ö½Ú£»Êä³ö£º1³É¹¦£¬0Ê§°Ü£©
-static uint8_t UART_FIFO_Push(uint8_t data)
-{
-    // ¼ÆËãÏÂÒ»´ÎĞ´ÈëÎ»ÖÃ
-    uint16_t next_head =
-        (uart_rx_fifo.head + 1) % UART_RX_FIFO_SIZE;
-
-    // ÅĞ¶ÏFIFOÊÇ·ñÒÑÂú
-    if (next_head == uart_rx_fifo.tail)
-    {
-        uart_rx_fifo.overflow_count++;
-        return 0;
-    }
-
-    // È·±£È·ÈÏ¿ÉÓÃ¿Õ¼äºóÔÙĞ´ÈëÊı¾İ
-    __DMB();
-    uart_rx_fifo.buffer[uart_rx_fifo.head] = data;
-
-    // È·±£Êı¾İĞ´ÈëÍê³ÉºóÔÙ·¢²¼head
-    __DMB();
-    uart_rx_fifo.head = next_head;
-
-    return 1;
-}
-
-// ´ÓFIFO¶ÁÈ¡Ò»¸ö×Ö½Ú£¨ÊäÈë£ºÊä³ö±äÁ¿µØÖ·£»Êä³ö£º1³É¹¦£¬0Ê§°Ü£©
-static uint8_t UART_FIFO_Pop(uint8_t *data)
-{
-    // ÅĞ¶ÏFIFOÊÇ·ñÎª¿Õ
-    if (uart_rx_fifo.head == uart_rx_fifo.tail)
-    {
-        return 0;
-    }
-
-    // È·±£È·ÈÏÊı¾İ¿ÉÓÃºóÔÙ¶ÁÈ¡
-    __DMB();
-    *data = uart_rx_fifo.buffer[uart_rx_fifo.tail];
-
-    // È·±£Êı¾İ¶ÁÈ¡Íê³ÉºóÔÙÊÍ·Å¸ÃÎ»ÖÃ
-    __DMB();
-    uart_rx_fifo.tail =
-        (uart_rx_fifo.tail + 1) % UART_RX_FIFO_SIZE;
-
-    return 1;
-}
-
-// ÌáÈ¡DMAĞÂÔöÊı¾İ²¢Ğ´ÈëFIFO£¨ÊäÈë£ºµ±Ç°½ÓÊÕÎ»ÖÃ£»Êä³ö£ºÎŞ£©
-static void UART_RX_Extract(uint16_t Size)
-{
-    // ¼ì²é½ÓÊÕÎ»ÖÃÊÇ·ñºÏ·¨
-    if (Size > UART_RX_DMA_SIZE)
-    {
-        return;
-    }
-
-    // Î»ÖÃÏàÍ¬£¬²»ÖØ¸´ÌáÈ¡Êı¾İ
-    if (Size == uart_rx_old_pos)
-    {
-        return;
-    }
-
-    // Çé¿öÒ»£ºÎ´·¢ÉúÑ­»·»ØÈÆ
-    if (Size > uart_rx_old_pos)
-    {
-        for (uint16_t i = uart_rx_old_pos; i < Size; i++)
-        {
-            UART_FIFO_Push(uart_rx_dma_buffer[i]);
-        }
-    }
-    // Çé¿ö¶ş£º·¢ÉúÑ­»·»ØÈÆ
-    else
-    {
-        // ÏÈÌáÈ¡»º³åÇøÎ²²¿Êı¾İ
-        for (uint16_t i = uart_rx_old_pos; i < UART_RX_DMA_SIZE; i++)
-        {
-            UART_FIFO_Push(uart_rx_dma_buffer[i]);
-        }
-
-        // ÔÙÌáÈ¡»º³åÇøÍ·²¿Êı¾İ
-        for (uint16_t i = 0; i < Size; i++)
-        {
-            UART_FIFO_Push(uart_rx_dma_buffer[i]);
-        }
-    }
-
-    // ¸üĞÂÒÑ´¦ÀíÎ»ÖÃ£¬±ÜÃâÖØ¸´ÌáÈ¡
-    uart_rx_old_pos = Size;
-}
-
-// ´¦ÀíUART½ÓÊÕÊÂ¼ş£¨ÊäÈë£ºUART¾ä±ú¡¢»º³åÇøÎ»ÖÃ£»Êä³ö£ºÎŞ£©
-void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart,
-                               uint16_t Size)
-{
-    // È·ÈÏÊÂ¼şÀ´×ÔUSART1
-    if (huart->Instance == USART1)
-    {
-        // ¼ÇÂ¼½ÓÊÕÊÂ¼ş´ÎÊı
-        uart_rx_event_count++;
-
-        // ¼ÇÂ¼DMA»º³åÇøµ±Ç°Î»ÖÃ
-        uart_rx_event_pos = Size;
-
-        // »ñÈ¡±¾´Î½ÓÊÕÊÂ¼şµÄÀàĞÍ
-        uart_rx_event_type = HAL_UARTEx_GetRxEventType(huart);
-			
-				// ÌáÈ¡DMAĞÂÔöÊı¾İ²¢Ğ´ÈëFIFO
-				UART_RX_Extract(Size);
-    }
-		
-}
-
-
-// ¼ÆËãCRC16/MODBUS£¨ÊäÈë£ºÊı¾İµØÖ·¡¢Êı¾İ³¤¶È£»Êä³ö£ºCRCĞ£ÑéÖµ£©
-static uint16_t UART_CRC16(const uint8_t *data, uint16_t len)
-{
-    // CRC¼Ä´æÆ÷³õÊ¼Öµ
-    uint16_t crc = 0xFFFF;
-
-    // ÒÀ´Î´¦ÀíÃ¿¸ö×Ö½Ú
-    for (uint16_t i = 0; i < len; i++)
-    {
-        // ½«µ±Ç°×Ö½ÚÒì»òµ½CRC¼Ä´æÆ÷µÍ8Î»
-        crc ^= data[i];
-
-        // ¶Ôµ±Ç°×Ö½ÚÖ´ĞĞ8´ÎÒÆÎ»ÔËËã
-        for (uint8_t bit = 0; bit < 8; bit++)
-        {
-            // ÅĞ¶ÏCRC¼Ä´æÆ÷×îµÍÎ»ÊÇ·ñÎª1
-            if (crc & 0x0001)
-            {
-                crc = (crc >> 1) ^ 0xA001;
-            }
-            else
-            {
-                crc >>= 1;
-            }
-        }
-    }
-
-    return crc;
-}
-
-// Ğ£Ñéµ±Ç°ºòÑ¡Ö¡£¨ÊäÈë£ºÎŞ£»Êä³ö£º1³É¹¦£¬0Ê§°Ü£©
-static uint8_t UART_Parser_CheckCRC(void)
-{
-    // »ñÈ¡µ±Ç°ÍêÕûÖ¡³¤¶È
-    uint16_t len = uart_parser.frame_len;
-
-    // ÌáÈ¡±¨ÎÄÄ©Î²µÄCRC£¬¸ß×Ö½ÚÔÚÇ°
-    uart_rx_received_crc =
-        ((uint16_t)uart_parser.frame[len - 2] << 8) |
-        uart_parser.frame[len - 1];
-
-    // ¼ÆËãLEN×Ö¶ÎºÍÍêÕûÒµÎñ¶ÎµÄCRC
-    uart_rx_calculated_crc =
-        UART_CRC16(&uart_parser.frame[2],
-                   uart_parser.body_len + 2);
-
-    // ±È½Ï¼ÆËã½á¹ûÓë±¨ÎÄĞ¯´øµÄCRC
-    return uart_rx_calculated_crc == uart_rx_received_crc;
-}
-
 /* USER CODE END 4 */
 
 /**
   * @brief  This function is executed in case of error occurrence.
   * @retval None
   */
+// å¤„ç†ä¸å¯æ¢å¤çš„åˆå§‹åŒ–é”™è¯¯ï¼ˆè¾“å…¥ï¼šæ— ï¼›è¾“å‡ºï¼šå…³é—­ä¸­æ–­å¹¶åœåœ¨é”™è¯¯å¾ªç¯ï¼‰
 void Error_Handler(void)
 {
   /* USER CODE BEGIN Error_Handler_Debug */
@@ -959,6 +190,7 @@ void Error_Handler(void)
   * @param  line: assert_param error line source number
   * @retval None
   */
+// æ¥æ”¶ HAL æ–­è¨€ä½ç½®ï¼ˆè¾“å…¥ï¼šæºæ–‡ä»¶åæŒ‡é’ˆå’Œè¡Œå·ï¼›è¾“å‡ºï¼šæ— è¿”å›å€¼ï¼Œå½“å‰ä¿ç•™ç©ºå®ç°ï¼‰
 void assert_failed(uint8_t *file, uint32_t line)
 {
   /* USER CODE BEGIN 6 */

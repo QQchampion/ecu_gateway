@@ -427,6 +427,26 @@
           </Files>
         </Group>
         <Group>
+          <GroupName>Application/User/BCM</GroupName>
+          <Files>
+            <File>
+              <FileName>uart_rx.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/uart_rx.c</FilePath>
+            </File>
+            <File>
+              <FileName>uart_protocol.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/uart_protocol.c</FilePath>
+            </File>
+            <File>
+              <FileName>bcm_app.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/bcm_app.c</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
           <GroupName>Drivers/STM32F1xx_HAL_Driver</GroupName>
           <Files>
             <File>

@@ -1,6 +1,6 @@
 # ECU 通信与诊断网关
 
-本项目用 Linux Gateway 连接动力 ECU、仪表 ECU 和 STM32 车身控制器（BCM），用于验证 ECU 消息的传输、转发和诊断观察。Power 和 Cluster 有命令行及 Qt 模拟端，BCM 在板上用三个 LED 验证串口灯光控制。
+本项目用 Linux Gateway 连接动力 ECU、仪表 ECU 和 STM32 车身控制器（BCM），用于验证 ECU 消息的传输、转发和诊断观察。Power 和 Cluster 有命令行及 Qt 模拟端，BCM 在野火 STM32F103 指南者开发板上用三个 LED 模拟车灯。
 
 ## 系统架构
 
@@ -37,7 +37,8 @@ src/                      设备管理、通信及消息编解码
 tests/                    Linux 单元和集成测试
 docs/                     系统与通信协议文档
 qt_upper/                 Qt 监控和模拟端，独立构建
-firmware/BCM_STM32/       STM32 固件、Keil 工程、CubeMX 配置及板端说明
+firmware/BCM_STM32/       BCM 唯一维护目录，含 Keil 工程和 CubeMX 配置
+  Core/Inc/、Core/Src/    main、uart_rx、uart_protocol、bcm_app 和外设代码
 CMakeLists.txt            Linux 构建配置
 ```
 
@@ -64,9 +65,11 @@ STM32 用 Keil 打开 [bcm_firmware.uvprojx](firmware/BCM_STM32/MDK-ARM/bcm_firm
 
 ## 项目进度
 
-- **已实现**：TCP 多连接、注册与心跳检测、Power 到 Cluster 的状态转发、UART 编解码与 Linux 串口接入、BCM 心跳与 LED 控制反馈、Qt 模拟和日志查看。
-- **正在开发**：BCM 串口联调和异常恢复。板端已有 200 ms 空闲复位，候选最长等待和缓存重扫仍待完善。
-- **尚未实现**：Gateway 的 BCM 心跳注册与状态管理、外部客户端到 BCM 的控制路由及反馈回传、Qt 真机控制通路。
+- **已完成**：TCP 多连接、设备注册与心跳检测、Power 到 Cluster 的状态转发、Linux 串口收发与解帧、Qt 模拟和日志查看。
+- **BCM 单板已验收**：USART1 循环 DMA（IDLE、HT、TC）、软件 FIFO、状态机解帧、CRC-16/MODBUS、200 ms 接收超时、三色 LED 控制、CONTROL_RESP 和周期心跳均已实现。模块化重构后，项目开发者已手动完成实体板卡回归。
+- **待完成**：Gateway 的 BCM UART 设备管理、TCP 与 UART 跨链路业务路由、Qt 通过 Gateway 控制实体 BCM，以及完整系统硬件联调。
+
+固件由 `uart_rx` 将接收字节写入 FIFO，`main` 取出后交给 `uart_protocol` 解析。合法请求回调 `bcm_app` 执行灯光控制并发送反馈，主循环还负责检查超时和调用心跳任务。后续固件开发和版本管理统一在 [firmware/BCM_STM32](firmware/BCM_STM32/) 进行。
 
 ## 测试与联调
 
@@ -81,4 +84,4 @@ ctest --test-dir build --output-on-failure
 ./build/uart_frame_codec_test
 ```
 
-CTest 当前注册两个 Linux PTY 测试，覆盖串口收发、半帧超时恢复和 Gateway 串口接入。其他 C++ 测试直接执行。本次迁移后运行了 2 项 PTY 测试、7 个独立 C++ 测试和 7 个 TCP 集成脚本，均通过。UART 编解码单测核对标准 CRC 向量、四类业务帧和错误恢复。TCP 的 Python 用例位于 [tests](tests/)，覆盖注册、路由、心跳、超时和发送失败，可按各脚本接收的参数传入 `build/` 下的可执行程序。PTY 用例使用虚拟串口，BCM 板端烧录及两端接线联调需单独验证。
+CTest 当前注册两个 Linux PTY 测试，覆盖串口收发、半帧超时恢复和 Gateway 串口接入。其他 C++ 测试直接执行。本次固件同步后运行了 2 项 PTY 测试、7 个独立 C++ 测试和 7 个 TCP 集成脚本，均通过。UART 编解码单测核对标准 CRC 向量、四类业务帧和错误恢复。TCP 的 Python 用例位于 [tests](tests/)，覆盖注册、路由、心跳、超时和发送失败，可按各脚本接收的参数传入 `build/` 下的可执行程序。PTY 用例使用虚拟串口。单板实测范围见 [BCM 验收记录](firmware/BCM_STM32/README.md#单板验收与系统进度)。
