@@ -11,5 +11,8 @@ int main(){
     if(parseLog("Route target: Cluster ECU").result!="目标检查") return 5;
     if(parseLog("route target send failed: Cluster ECU").result!="发送失败") return 6;
     if(!parseLog("STATUS: speed_kmh=60").seq.isEmpty()) return 7;
+    if(parseLog("Disconnected: Cluster ECU  ").source!="Cluster ECU") return 8;
+    if(parseLog("UART disconnected: Input/output error").state!="OFFLINE") return 9;
+    if(!parseLog("UART listening on /dev/ttyUSB0").state.isEmpty()) return 10;
     return 0;
 }

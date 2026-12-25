@@ -14,13 +14,13 @@ cmake --build qt_upper/build -j4
 确认没有运行另一份 Gateway，在单独终端启动原程序并保存行缓冲日志。
 
 ```bash
-stdbuf -oL -eL ./build/gateway 2>&1 | tee qt_upper/gateway.log
+GATEWAY_UART_DEVICE=/dev/ttyUSB0 stdbuf -oL -eL ./build/gateway 2>&1 | tee /tmp/ecu-gateway.log
 ```
 
 在另一个终端执行：
 
 ```bash
-./qt_upper/build/ecu_monitor qt_upper/gateway.log &
+./qt_upper/build/ecu_monitor /tmp/ecu-gateway.log &
 ./qt_upper/build/cluster_gui &
 ./qt_upper/build/power_gui &
 ```
@@ -31,34 +31,27 @@ stdbuf -oL -eL ./build/gateway 2>&1 | tee qt_upper/gateway.log
 
 ## 测试和截图
 
-在端口 5000 空闲时运行联调。测试启动原 Gateway，在 Qt 离屏环境中创建三个真实窗口，验证手动和自动上报、原始数据、超时恢复和断线重连。生成的截图放在指定目录。
+先退出正在运行的 Gateway 和监控台，保证本机 5000 端口空闲。配置时检测到 `build/gateway` 才会注册 PTY 联测，也可用 `-DGATEWAY_BIN=/绝对路径/gateway` 指定。测试启动原 Gateway，在 Qt 离屏环境中创建三个真实窗口，验证手动和自动上报、原始数据、超时恢复和断线重连。生成的截图放在指定目录。
 
 ```bash
 ctest --test-dir qt_upper/build --output-on-failure
-QT_QPA_PLATFORM=offscreen qt_upper/build/link_test build/gateway qt_upper/screenshots
+QT_QPA_PLATFORM=offscreen qt_upper/build/link_test build/gateway qt_upper/build/link-shots
 ```
 
-[监控台](screenshots/gateway.png) · [动力端](screenshots/power.png) · [仪表端](screenshots/cluster.png)
+[监控台](screenshots/monitor/devices.png) · [动力端](screenshots/power.png) · [仪表端](screenshots/cluster.png)
 
-## 监控台使用说明
+## Gateway 监控台
 
-桌面程序使用 Qt 6 Widgets 和 C++17。左侧切换设备、通信、协议调试和 BCM 控制。启动后进入标明来源的演示模式，可以直接体验四个页面。
+监控台默认跟读 `/tmp/ecu-gateway.log`。自定义路径可以作为第一个参数传入，也可以点击“打开日志”。请让 `tee` 和监控台使用同一个文件。切换文件、文件重建或重连时从末尾开始读取，避免回放历史状态。串口由 Gateway 独占，启动前退出 `od` 等串口读程序。
 
-## 查看真实记录
+- 监控台自动连接 `127.0.0.1:5000`，以 External Client（05）发送注册心跳，每秒续发。请只运行一个 05 客户端。异常断开约 2 秒后重试，手动暂停后需点击“连接 Gateway 控制”。
+- Gateway 没有对外的设备快照查询或注册回执。监控台从新日志确认 05 登记，按注册、断开和状态变更更新设备。中途接入时，未知设备可由 3 秒内的两次心跳确认。已降级或离线的设备等待网关明确恢复。日志停更、严重积压或连接中断时，在线状态失效。未出现新记录的设备可能保持未知。
+- 设备控制页在 05 登记且 BCM 在线时开放。近光、远光、示宽分别对应红、绿、蓝 LED。一次只允许一个请求，只有对应序号的 BCM 成功响应才更新灯态。Gateway 超时约 2 秒，监控台等待上限为 4 秒。灯态表示最近的确认结果，协议不提供灯态回读。
+- 通信监控最多保留 2000 条记录。点击一行查看完整内容，清空显示不改变设备状态。协议调试仅生成 JSON 预览。
+- 窄窗口用左上角下拉框切换页面。使用 Ctrl 与加号、减号或滚轮调整 75%～150% 缩放，Ctrl+0 恢复 100%。
 
-点击 **打开 Gateway 日志** 选择普通文本文件，或在启动命令后传入文件路径。程序先读取已有内容，再跟读追加的完整行。若你准备启动原来的 Gateway，可以在它自己的终端将输出同时保存到文件：
+## 联测截图
 
-```bash
-stdbuf -oL -eL ./build/gateway 2>&1 | tee -a qt_upper/gateway.log
-```
+下图来自 Qt 离屏环境、真实 Gateway 和 PTY 模拟的 BCM。测试主动注入灯型错误和超时。截图不代表实体硬件验收。
 
-日志模式跟读已捕获的 Gateway 输出。进入设备控制页并点击 **连接 Gateway 控制** 后，监控台通过本机 TCP 5000 以 External Client（ID 05）登记。Gateway 管理串口，监控台分别显示设备状态和控制请求、响应记录。日志视图最多保留 2000 行。
-
-| 页面 | 可以做什么 |
-|---|---|
-| 设备监控 | 查看 Gateway 启动监听、TCP 注册、断连、降级与恢复，以及 BCM UART 心跳和在线状态。状态是最后观测值，静默退出无法从旧文件判断。时间显示本机读取时间，回放历史日志时也使用读取时间。 |
-| 通信监控 | 按任一端设备、消息类型、通道组合筛选，点击行看原始字段。路由目标、解码成功、写入失败分别展示；原日志缺失的 seq、Payload 和发送结果不补造。清空只清理本地显示。 |
-| 协议调试 | 表单生成 Power → Cluster 的 STATUS 或 External Client → BCM 的 SET_LIGHT JSON 预览，不发送。 |
-| 设备控制 | 演示模式提供本地模拟回执。真实模式提供三个灯各自的开关按钮，只有匹配到 BCM 成功响应才确认该灯状态。失败时显示响应来源、错误码和原因。 |
-
-监控台通过日志跟读显示 DeviceManager 的状态变化。灯控走现有业务 TCP 接口，单次只允许一个请求在途，Gateway 等待响应 2 秒。网关产生的失败使用错误码 1004，并提供不可用、忙、发送失败、断开或超时原因。超时后的实体灯状态需要重新确认。
+[设备监控](screenshots/monitor/devices.png) · [通信拓扑](screenshots/monitor/network.png) · [通信监控](screenshots/monitor/traffic.png) · [协议调试](screenshots/monitor/protocol.png) · [设备控制](screenshots/monitor/control.png)

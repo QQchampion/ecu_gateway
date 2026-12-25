@@ -8,7 +8,7 @@ inline QColor statusColor(const QString& state){
     if(state=="ONLINE") return QColor("#45dfbc");
     if(state=="DEGRADED") return QColor("#ffc25a");
     if(state=="OFFLINE") return QColor("#ff7986");
-    if(state=="已启动监听") return QColor("#71aaff");
+    if(state=="已连接") return QColor("#71aaff");
     return QColor("#96a7bf");
 }
 
@@ -17,7 +17,7 @@ class Topology : public QWidget {
 public:
     // 订阅状态列变化（输入：监控台持有的设备模型；输出：无返回值）
     explicit Topology(QStandardItemModel& model):model_(model){
-        setMinimumSize(540,390);
+        setMinimumSize(440,350);
         connect(&model_,&QStandardItemModel::dataChanged,this,[this](const QModelIndex& index){
             if(index.column()==1) update();
         });
@@ -32,7 +32,9 @@ protected:
         p.setPen(QColor("#263951"));
         p.setBrush(QColor("#101c2b"));
         p.drawRoundedRect(rect().adjusted(1,1,-1,-1),14,14);
-        const double scale=qBound(1.,qMin(width()/780.,height()/500.),1.55);
+        const double zoom=font().pixelSize()/14.;
+        const double scale=qMin(zoom*qBound(1.,qMin(width()/900.,height()/600.),1.35),
+                                qMin(width()/460.,height()/360.));
         const double w=158*scale,h=66*scale;
         // 等边三角形高为边长的 √3/2，重心到顶点占高的 2/3。
         const double altitude=qMin(height()-h-42.,(width()-w-48.)*std::sqrt(3.)/2);
@@ -49,7 +51,7 @@ protected:
         for(int i=1;i<4;++i){
             auto state=model_.item(i,1)->text();
             auto color=statusColor(state);
-            p.setPen(QPen(color,2.5,state=="尚无记录"?Qt::DashLine:Qt::SolidLine));
+            p.setPen(QPen(color,2.5,state=="未知"?Qt::DashLine:Qt::SolidLine));
             p.drawLine(points[0],points[i]);
             QRectF badge(0,0,64*scale,25*scale);
             badge.moveCenter((points[0]+points[i])/2);
@@ -72,7 +74,7 @@ protected:
             p.drawText(card.adjusted(0,0,0,-22*scale),Qt::AlignCenter,model_.item(i,0)->text());
             p.setPen(color);
             font.setPixelSize(qRound(12*scale));p.setFont(font);
-            p.drawText(card.adjusted(0,23*scale,0,0),Qt::AlignCenter,"●  "+(state=="尚无记录"?"未知":state));
+            p.drawText(card.adjusted(0,23*scale,0,0),Qt::AlignCenter,"●  "+(state=="未知"?"未知":state));
         }
     }
 private:

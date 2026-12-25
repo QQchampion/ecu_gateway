@@ -30,7 +30,7 @@ LogEvent parseLog(const QString& line){
         e.type="HEARTBEAT"; e.heartbeat=true; e.result="已接收";
         if(line.startsWith("Registered:")) e.state="ONLINE";
     }else if(line.startsWith("Disconnected: ")){
-        e.channel="TCP"; e.source=line.mid(14); e.type="状态"; e.state="OFFLINE"; e.result="已断开";
+        e.channel="TCP"; e.source=line.section(": ",1).trimmed(); e.type="状态"; e.state="OFFLINE"; e.result="已断开";
     }else if(line.startsWith("Gateway listening on ")){
         e.source="Gateway"; e.type="监听"; e.state="已启动监听"; e.result=e.state;
     }else if(line.startsWith("STATUS: ")){
@@ -39,7 +39,15 @@ LogEvent parseLog(const QString& line){
         e.channel="TCP"; e.target=line.section(": ",1); e.type="路由";
         e.result=line.startsWith("Route")?"目标检查":line.contains("send failed")?"发送失败":"目标不可用";
     }else if(line.startsWith("UART ")){
-        e.channel="UART"; e.result=line.startsWith("UART disconnected")?"链路断开":"串口记录";
+        e.channel="UART";
+        e.result="串口记录";
+        // 串口断开时先使旧灯态失效，后续重新打开仍须等待有效心跳。
+        if(line.startsWith("UART disconnected")){
+            e.source="BCM ECU";
+            e.type="状态";
+            e.state="OFFLINE";
+            e.result="链路断开";
+        }
     }
     return e;
 }
