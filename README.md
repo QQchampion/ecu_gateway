@@ -1,4 +1,4 @@
-# ECU 通信与诊断网关
+# 基于嵌入式 Linux 的汽车 ECU 通信与诊断网关系统
 
 Linux Gateway 连接动力 ECU、仪表 ECU 和 STM32 车身控制器（BCM）。项目可以在 Linux 或 WSL 中运行，用于观察设备注册、心跳超时、跨协议转发和控制响应。
 
